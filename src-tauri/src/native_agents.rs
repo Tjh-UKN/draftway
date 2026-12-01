@@ -892,12 +892,37 @@ fn apply_codex_event(s: &mut AgentSession, method: &str, p: &Value, activity: Op
 pub fn codex_executable() -> Option<PathBuf> {
     if let Some(path) = std::env::var_os("NORTHSTAR_CODEX").map(PathBuf::from).filter(|p| p.is_file()) {return Some(path);}
     for dir in std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()) {let path = dir.join(if cfg!(windows) {"codex.exe"} else {"codex"}); if path.is_file() {return Some(path);}}
+    #[cfg(windows)]
+    if let Some(path) = std::env::var_os("LOCALAPPDATA")
+        .and_then(|root| codex_desktop_executable(Path::new(&root)))
+    {
+        return Some(path);
+    }
     #[cfg(windows)] if let Some(appdata) = std::env::var_os("APPDATA") {
         let base = Path::new(&appdata).join("npm/node_modules/@openai/codex/node_modules/@openai");
         for package in ["codex-win32-x64", "codex-win32-arm64"] {for arch in ["x86_64-pc-windows-msvc", "aarch64-pc-windows-msvc"] {let file = base.join(package).join("vendor").join(arch).join("bin/codex.exe"); if file.is_file() {return Some(file);}}}
     }
     None
 }
+
+#[cfg(windows)]
+fn codex_desktop_executable(local_app_data: &Path) -> Option<PathBuf> {
+    // Desktop updates use versioned directories and can leave old directories behind.
+    fs::read_dir(local_app_data.join("OpenAI/Codex/bin"))
+        .ok()?
+        .flatten()
+        .filter_map(|entry| {
+            let executable = entry.path().join("codex.exe");
+            let metadata = executable.metadata().ok()?;
+            if !metadata.is_file() {
+                return None;
+            }
+            Some((metadata.modified().ok(), executable))
+        })
+        .max()
+        .map(|(_, executable)| executable)
+}
+
 pub fn backends() -> Vec<Backend> {
     providers::invalidate_pi_discovery();
     ["codex", "claude", "pi"].into_iter().map(|id| {let provider = providers::discover(id); Backend {id: id.into(), available: provider.is_some(), detail: provider.map(|p| format!("{} · {}", if p.wsl {"WSL"} else {"本机"}, id)).unwrap_or_else(|| "未安装或不可用".into())}}).collect()
@@ -906,6 +931,28 @@ pub fn backends() -> Vec<Backend> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    fn discovers_newest_complete_codex_desktop_install() {
+        let root = std::env::temp_dir().join(format!("draftway-codex-desktop-{}", uuid::Uuid::new_v4()));
+        let bin = root.join("OpenAI/Codex/bin");
+        fs::create_dir_all(bin.join("unfinished")).unwrap();
+        assert_eq!(codex_desktop_executable(&root), None);
+
+        for (version, seconds) in [("z-older", 10), ("a-newer", 20)] {
+            let folder = bin.join(version);
+            fs::create_dir(&folder).unwrap();
+            fs::File::create(folder.join("codex.exe"))
+                .unwrap()
+                .set_modified(std::time::UNIX_EPOCH + Duration::from_secs(seconds))
+                .unwrap();
+        }
+
+        assert_eq!(codex_desktop_executable(&root), Some(bin.join("a-newer/codex.exe")));
+        fs::remove_dir_all(root).unwrap();
+    }
+
     #[test]
     fn session_management_is_durable_and_rejects_active_batches_and_failed_writes() {
         let root=std::env::temp_dir().join(format!("northstar-session-management-{}",uuid::Uuid::new_v4()));let host=AgentHost::open(root.clone(),Arc::new(|_|{})).unwrap();
