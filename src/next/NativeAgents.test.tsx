@@ -24,6 +24,26 @@ it('sends the exact node-linked draft without trimming or adding context', () =>
   expect(state.sessions[0].draft).toBe(' \t\r\n ');
 });
 
+it('blocks a queued send while native session deletion is being confirmed', async () => {
+  vi.stubGlobal('window', {});
+  const state = createSession(initialWorkbench(), 'design', null, 'session', 1);
+  const session = {...state.sessions[0], integrationId:'codex', draft:'Queued text'};
+  const host = {current: null as AgentRuntime | null};
+  function Probe() {host.current=useNativeAgents(state,()=>{});return null;}
+  renderToStaticMarkup(<Probe/>);
+  const runtime=host.current!;
+  let complete!: (value: string[]) => void;
+  invoke.mockReturnValueOnce(new Promise<string[]>(resolve=>{complete=resolve;}));
+  const removing=runtime.remove([session.id]);
+  expect(runtime.send(session)).toBe(false);
+  await Promise.resolve();
+  expect(invoke).toHaveBeenCalledExactlyOnceWith('agent_delete',{ids:[session.id],workspaceId:null});
+  complete([session.id]);
+  await removing;
+  expect(runtime.send(session)).toBe(false);
+  expect(invoke).toHaveBeenCalledTimes(1);
+});
+
 it.each(['codex', 'claude', 'pi'])('loads the %s catalog without sending a message and forwards explicit turn choices', async backend => {
   vi.stubGlobal('window', {});
   const state = createSession(initialWorkbench(), 'design', null, 'session', 1);

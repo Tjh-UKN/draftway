@@ -7,10 +7,10 @@ import {activityByMessage,transcriptPrompts,type SessionTranscripts} from './ses
 import {TranscriptActivities} from './RunActivity';
 import CopyButton from '../CopyButton';
 import {createTranscriptSearch,matchingTextRange,transcriptSearchPattern,type TranscriptMatch} from './session-search';
+import {foldedKey} from './session-local-state';
 import './session-transcript.css';
 
 const messageClock = new Intl.DateTimeFormat('zh-CN', {hour:'2-digit',minute:'2-digit',hour12:false});
-const foldedKey=(id:string)=>`draftway-folded-replies:${id}`;
 function loadFolded(id:string):Set<string>{
   try {
     const value:unknown=JSON.parse(localStorage.getItem(foldedKey(id))??'[]');

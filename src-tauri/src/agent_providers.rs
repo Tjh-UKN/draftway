@@ -11,35 +11,96 @@ pub fn invalidate_pi_discovery() {
 }
 
 #[derive(Clone)]
-pub struct Provider {pub backend: String, pub program: PathBuf, pub wsl: bool, prefix: Vec<String>}
+pub struct Provider {
+    pub backend: String,
+    pub program: PathBuf,
+    pub wsl: bool,
+    prefix: Vec<String>,
+    wsl_distro: Option<String>,
+}
 pub fn discover(backend: &str) -> Option<Provider> {
-    if backend == "codex" {return super::codex_executable().map(|program| Provider {backend: backend.into(), program, wsl: false, prefix: vec![]});}
+    if backend == "codex" {return super::codex_executable().map(|program| Provider {backend: backend.into(), program, wsl: false, prefix: vec![], wsl_distro: None});}
     if !["claude", "pi"].contains(&backend) {return None;}
+    #[cfg(windows)]
+    if backend == "claude" {
+        let distro = std::env::var("NORTHSTAR_CLAUDE_WSL_DISTRO").unwrap_or_default();
+        if !distro.trim().is_empty() {
+            return discover_wsl_claude(Some(distro.trim().to_owned()));
+        }
+        if let Some(provider) = discover_wsl_claude(None) {
+            return Some(provider);
+        }
+    }
     let file = if backend == "claude" {"claude.exe"} else {"pi.exe"};
-    for directory in std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()) {let program = directory.join(file); if program.is_file() {return Some(Provider {backend: backend.into(), program, wsl: false, prefix: vec![]});}}
+    for directory in std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()) {let program = directory.join(file); if program.is_file() {return Some(Provider {backend: backend.into(), program, wsl: false, prefix: vec![], wsl_distro: None});}}
     #[cfg(windows)] {
-        if backend == "claude" {if let Some(home) = std::env::var_os("USERPROFILE") {let file = Path::new(&home).join(".local/bin/claude.exe"); if file.is_file() {return Some(Provider {backend: backend.into(), program: file, wsl: false, prefix: vec![]});}}}
+        if backend == "claude" {if let Some(home) = std::env::var_os("USERPROFILE") {let file = Path::new(&home).join(".local/bin/claude.exe"); if file.is_file() {return Some(Provider {backend: backend.into(), program: file, wsl: false, prefix: vec![], wsl_distro: None});}}}
         if let Some(appdata) = std::env::var_os("APPDATA") {
             let script = Path::new(&appdata).join(if backend == "claude" {"npm/node_modules/@anthropic-ai/claude-code/cli.js"} else {"npm/node_modules/@earendil-works/pi-coding-agent/dist/cli.js"});
-            if script.is_file() {for directory in std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()) {let node = directory.join("node.exe"); if node.is_file() {return Some(Provider {backend: backend.into(), program: node, wsl: false, prefix: vec![script.to_string_lossy().into_owned()]});}}}
+            if script.is_file() {for directory in std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()) {let node = directory.join("node.exe"); if node.is_file() {return Some(Provider {backend: backend.into(), program: node, wsl: false, prefix: vec![script.to_string_lossy().into_owned()], wsl_distro: None});}}}
         }
-        if backend == "pi" {
-            if let Some(program) = PI_WSL_EXECUTABLE.lock().ok().and_then(|entry| entry.clone()) {
-                return Some(Provider {backend: backend.into(), program, wsl: true, prefix: vec![]});
-            }
+        if backend == "claude" {
+            return None;
+        }
+        if let Some(program) = PI_WSL_EXECUTABLE.lock().ok().and_then(|entry| entry.clone()) {
+            return Some(Provider {backend: backend.into(), program, wsl: true, prefix: vec![], wsl_distro: None});
         }
         let mut command = Command::new("wsl.exe");
-        command.args(["--exec", "/bin/bash", "-ic", if backend == "claude" {"command -v claude"} else {"command -v pi"}]);
+        command.args(["--exec", "/bin/bash", "-ic", "command -v pi"]);
         let output = timed_output(command, 8)?;
         let path = String::from_utf8_lossy(&output).lines().find(|line| line.starts_with('/'))?.trim().to_string();
         let program = PathBuf::from(path);
-        if backend == "pi" {
-            if let Ok(mut entry) = PI_WSL_EXECUTABLE.lock() {*entry = Some(program.clone());}
-        }
-        return Some(Provider {backend: backend.into(), program, wsl: true, prefix: vec![]});
+        if let Ok(mut entry) = PI_WSL_EXECUTABLE.lock() {*entry = Some(program.clone());}
+        return Some(Provider {backend: backend.into(), program, wsl: true, prefix: vec![], wsl_distro: None});
     }
     #[cfg(not(windows))] None
 }
+
+#[cfg(windows)]
+fn discover_wsl_claude(distro: Option<String>) -> Option<Provider> {
+    let mut command = wsl_command(distro.as_deref());
+    command.args(["--cd", "~", "--exec", "/bin/bash", "-ic", WSL_CLAUDE_LOOKUP]);
+    let stdout = timed_output(command, 8)?;
+    let (reported_distro, path) = parse_wsl_claude_location(std::str::from_utf8(&stdout).ok()?)?;
+    Some(Provider {
+        backend: "claude".into(),
+        program: PathBuf::from(path),
+        wsl: true,
+        prefix: vec![],
+        wsl_distro: distro.or_else(|| (!reported_distro.is_empty()).then(|| reported_distro.to_owned())),
+    })
+}
+
+#[cfg(windows)]
+fn parse_wsl_claude_location(stdout: &str) -> Option<(&str, &str)> {
+    stdout.lines().rev().find_map(|line| {
+        line.strip_prefix("__DRAFTWAY_CLAUDE__:")?.split_once('\t').filter(|(_, path)| path.starts_with('/'))
+    })
+}
+
+#[cfg(windows)]
+const WSL_CLAUDE_LOOKUP: &str = r#"
+for directory in "$HOME/.local/bin" "$HOME/.npm-global/bin" "$HOME/.local/share/pnpm" \
+    "$HOME/.volta/bin" "$HOME/.asdf/shims" "$HOME/.local/share/mise/shims" \
+    "$HOME/.fnm/aliases/default/bin" "$HOME"/.nvm/versions/node/*/bin /home/linuxbrew/.linuxbrew/bin; do
+    if [ -d "$directory" ]; then PATH="$PATH:$directory"; fi
+done
+while IFS= read -r candidate; do
+    [[ "$candidate" == /* && -f "$candidate" && -x "$candidate" ]] || continue
+    case "$(findmnt -n -o FSTYPE -T "$candidate" 2>/dev/null)" in
+        drvfs|9p|virtiofs) continue ;;
+    esac
+    printf '__DRAFTWAY_CLAUDE__:%s\t%s\n' "${WSL_DISTRO_NAME-}" "$candidate"
+    break
+done < <(type -aP claude)
+"#;
+
+fn wsl_command(distro: Option<&str>) -> Command {
+    let mut command = Command::new("wsl.exe");
+    if let Some(distro) = distro {command.args(["--distribution", distro]);}
+    command
+}
+
 fn timed_output(command: Command, seconds: u64) -> Option<Vec<u8>> {
     timed_output_with_input(command, None, seconds)
 }
@@ -60,9 +121,9 @@ fn timed_output_with_input(mut command: Command, input: Option<Vec<u8>>, seconds
         std::thread::sleep(Duration::from_millis(40));
     }
 }
-fn wsl_path(path: &str) -> Result<String> {
+fn wsl_path(path: &str, distro: Option<&str>) -> Result<String> {
     if path.starts_with('/') {return Ok(path.into());}
-    let mut command = Command::new("wsl.exe"); command.args(["--exec", "wslpath", "-a", "-u", path]);
+    let mut command = wsl_command(distro); command.args(["--exec", "wslpath", "-a", "-u", path]);
     timed_output(command, 8).and_then(|bytes| String::from_utf8(bytes).ok()).map(|s| s.trim().to_string()).filter(|s| s.starts_with('/')).ok_or_else(|| "无法把工作目录转换为 WSL 路径".into())
 }
 fn wsl_paths(paths: &[String]) -> Result<Vec<String>> {
@@ -129,14 +190,17 @@ impl Provider {
                 return pi_paths.iter().find(|(original, _)| original == path)
                     .map(|(_, translated)| translated.clone()).ok_or_else(|| "未找到 Pi 的 WSL 路径".into());
             }
-            wsl_path(path)
+            wsl_path(path, self.wsl_distro.as_deref())
         };
         let runtime_cwd = if probe { cwd.into() } else { translate(cwd)? };
         match self.backend.as_str() {
             "codex" => args.extend(["app-server", "--listen", "stdio://"].map(String::from)),
             "claude" => {
                 args.extend(["--print", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--include-partial-messages", "--permission-mode", "manual", "--permission-prompts", "host"].map(String::from));
-                if !probe {args.push("--replay-user-messages".into());}
+                if !probe {
+                    // Host mode permits prompts; the stdio transport delivers can_use_tool to Draftway.
+                    args.extend(["--replay-user-messages", "--permission-prompt-tool", "stdio"].map(String::from));
+                }
                 if probe {
                     args.extend(["--no-session-persistence", "--strict-mcp-config", "--settings", r#"{"disableAllHooks":true}"#].map(String::from));
                 } else {
@@ -170,8 +234,16 @@ impl Provider {
         }
         let token = self.wsl.then(|| uuid::Uuid::new_v4().to_string());
         let mut command = if self.wsl {
-            let mut command = Command::new("wsl.exe");
-            command.args(["--cd", &runtime_cwd, "--exec", "/usr/bin/setsid", "--wait", "/bin/bash", "-ic", r#"printf '__NORTHSTAR_PROCESS__:%s:%s:%s\n' "$WSL_DISTRO_NAME" "$(id -un)" "$$" >&2; export NORTHSTAR_SESSION_TOKEN="$1"; shift; exec "$@""#, "northstar", token.as_deref().unwrap()]).arg(&self.program).args(args); command
+            let mut command = wsl_command(self.wsl_distro.as_deref());
+            let runtime = r#"
+printf '__NORTHSTAR_PROCESS__:%s:%s:%s\n' "$WSL_DISTRO_NAME" "$(id -un)" "$$" >&2
+export NORTHSTAR_SESSION_TOKEN="$1"
+backend=$2; shift 2
+directory=${1%/*}
+if [ "$backend" = claude ] && [ -x "$directory/node" ]; then export PATH="$directory:$PATH"; fi
+exec "$@"
+"#;
+            command.args(["--cd", &runtime_cwd, "--exec", "/usr/bin/setsid", "--wait", "/bin/bash", "-ic", runtime, "northstar", token.as_deref().unwrap(), &self.backend]).arg(&self.program).args(args); command
         } else {let mut command = Command::new(&self.program); command.current_dir(cwd).args(&self.prefix).args(args); command};
         command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
         #[cfg(windows)] {use std::os::windows::process::CommandExt; command.creation_flags(0x08000000);}
@@ -390,6 +462,15 @@ pub fn response(backend: &str, request: &Request, answer: Value) -> Result<Value
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    fn reads_only_the_wsl_claude_location_record() {
+        let output = "/some/startup/message\n__DRAFTWAY_CLAUDE__:Ubuntu\t/home/me/my tools/claude\r\n__DRAFTWAY_CLAUDE__:Ubuntu\tC:\\claude.exe\n";
+        assert_eq!(parse_wsl_claude_location(output), Some(("Ubuntu", "/home/me/my tools/claude")));
+        assert_eq!(parse_wsl_claude_location("/some/startup/message\n"), None);
+    }
+
     fn session(backend: &str) -> AgentSession {serde_json::from_value(json!({"id":"s","workspaceId":"w","nodeId":null,"backend":backend,"title":"test","cwd":"C:/project","sourceId":null,"createdAt":0,"revision":1,"messages":[],"requests":[],"error":null,"runs":[{"id":"r","state":"running","startedAt":0,"finishedAt":null,"sourceTurnId":null,"error":null}]})).unwrap()}
     #[test]
     fn relocating_owned_pi_header_preserves_the_transcript_bytes(){let root=std::env::temp_dir().join(format!("northstar-pi-header-{}",uuid::Uuid::new_v4()));std::fs::create_dir_all(&root).unwrap();let path=root.join("session.jsonl");let body="{\"type\":\"message\",\"text\":\"保留\"}\n";std::fs::write(&path,format!("{{\"type\":\"session\",\"cwd\":\"old\"}}\n{body}")).unwrap();relocate_pi_header(&path,"new").unwrap();let text=std::fs::read_to_string(path).unwrap();let (header,rest)=text.split_once('\n').unwrap();assert_eq!(serde_json::from_str::<Value>(header).unwrap()["cwd"],"new");assert_eq!(rest,body);}
@@ -399,6 +480,17 @@ mod tests {
         assert_eq!(reply("pi", &json!({"type":"response","id":"7","success":true,"data":{"disposition":"started"}})).unwrap().0, 7);
         let request = wire_request("claude", 3, "initialize", json!({"hooks":{}})); assert_eq!(request["request"]["subtype"], "initialize");
         assert!(reply("claude", &json!({"type":"control_response","response":{"subtype":"success","request_id":"3","response":{}}})).is_some());
+    }
+    #[test]
+    fn claude_sessions_route_permission_prompts_to_the_host() {
+        let provider = Provider {backend:"claude".into(),program:"claude".into(),wsl:false,prefix:vec![],wsl_distro:None};
+        let cwd = std::env::current_dir().unwrap();
+        for probe in [false, true] {
+            let (command, _, _) = provider.command(&cwd.to_string_lossy(), None, &cwd, None, probe, (None, None)).unwrap();
+            let arguments: Vec<_> = command.get_args().map(|argument|argument.to_string_lossy()).collect();
+            assert!(arguments.windows(2).any(|pair| pair == ["--permission-prompts","host"]));
+            assert_eq!(arguments.windows(2).any(|pair| pair == ["--permission-prompt-tool","stdio"]), !probe);
+        }
     }
     #[test]
     fn pi_acknowledgement_and_agent_end_are_not_completion() {

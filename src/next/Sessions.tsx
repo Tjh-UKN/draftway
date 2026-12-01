@@ -1,5 +1,5 @@
 import {useCallback,useEffect,useId,useMemo,useRef,useState} from 'react';
-import {ChevronRight, CircleAlert, Files, LoaderCircle, MessageSquare, PanelsLeftRight, Terminal} from 'lucide-react';
+import {ChevronRight, CircleAlert, Files, LoaderCircle, MessageSquare, PanelsLeftRight, Terminal, Trash2} from 'lucide-react';
 import {latestRun, sessionNodeIds, statusNames, type AgentSession, type WorkbenchState} from './core';
 import {sessionAdapter} from './adapters';
 import {agentNames} from './integrations';
@@ -38,7 +38,7 @@ export function SessionRow({state, session, onOpen, history}: {state: WorkbenchS
     <small>{provider}{preview?` · ${preview}`:session.integrationId==='demo-agent'?' · 模拟':null}</small></span>
     <SessionStatus state={state} session={session}/>{!history&&<ChevronRight size={14}/>}</button>;
 }
-export function SessionView({state, session, change, onNode, active = true, visible = true}: {state: WorkbenchState; session: AgentSession; change: ChangeState; onNode: (id?: string) => void; active?: boolean; visible?: boolean}) {
+export function SessionView({state, session, change, onNode, onDelete, active = true, visible = true}: {state: WorkbenchState; session: AgentSession; change: ChangeState; onNode: (id?: string) => void; onDelete?: () => void; active?: boolean; visible?: boolean}) {
   const adapter = sessionAdapter(session.integrationId);
   const runtime = useAgentRuntime();
   const demo = session.integrationId === 'demo-agent';
@@ -126,6 +126,8 @@ export function SessionView({state, session, change, onNode, active = true, visi
             const box=event.currentTarget.getBoundingClientRect();
             setWidthMenu(widthMenu?undefined:{x:box.right-168,y:box.bottom+4,trigger:event.currentTarget});
           }}><PanelsLeftRight size={14}/></button>
+        {onDelete && <button type="button" className="icon-button" aria-label="删除当前会话"
+          title={busy?'请先停止当前执行，再删除会话':'删除当前会话'} disabled={busy} onClick={onDelete}><Trash2 size={14}/></button>}
       </div>
     </div>
     {active&&widthMenu&&<ManagementMenu x={widthMenu.x} y={widthMenu.y} keyboard trigger={widthMenu.trigger}

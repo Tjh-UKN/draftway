@@ -18,6 +18,8 @@
 
 新配置从一个空白中心开始。已有地图和原型数据保留，原版业务入口继续使用原业务记录。浏览器里的 Agent 是明确标注的模拟；真实执行在 Windows 版中使用本机执行器。
 
+Claude Code 默认检测 WSL 发行版，在 WSL 中找不到时再检测 Windows 安装。要使用特定发行版，可在启动 Draftway 前把环境变量 `NORTHSTAR_CLAUDE_WSL_DISTRO` 设为 `wsl -l -q` 显示的发行版名称。
+
 ## 快捷键
 
 | 操作 | 按键 |

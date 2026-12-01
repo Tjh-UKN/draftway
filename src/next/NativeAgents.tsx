@@ -115,11 +115,18 @@ export function useNativeAgents(_state: WorkbenchState, change: ChangeState, ena
       pendingCreates.current.set(args.id, pending);
     },
     async remove(ids, workspaceId) {
-      await Promise.all(pendingCreates.current.values());
-      const removed = await invoke<string[]>('agent_delete', {ids, workspaceId: workspaceId ?? null});
-      for (const id of new Set([...ids, ...removed])) {
-        deleted.current.add(id);
-        transcripts.remove(id);
+      if (ids.some(id=>pendingSends.current.has(id))) throw Error('请等待当前消息处理完成，再删除会话。');
+      for (const id of ids) pendingSends.current.add(id);
+      try {
+        await Promise.all(pendingCreates.current.values());
+        const removed = await invoke<string[]>('agent_delete', {ids, workspaceId: workspaceId ?? null});
+        for (const id of new Set([...ids, ...removed])) {
+          deleted.current.add(id);
+          transcripts.remove(id);
+        }
+      } finally {
+        for (const id of ids) pendingSends.current.delete(id);
+        if (alive.current) setSendSettled(count => count + 1);
       }
     },
     async rename(id, title) {
@@ -133,7 +140,7 @@ export function useNativeAgents(_state: WorkbenchState, change: ChangeState, ena
       const runId = request?.id ?? crypto.randomUUID();
       const active = currentState.current.runs.some(run =>
         run.sessionId === session.id && (run.state === 'running' || run.state === 'needs_input'));
-      if ((!text.trim() && !files.length) || pendingSends.current.has(session.id) || active ||
+      if ((!text.trim() && !files.length) || deleted.current.has(session.id) || pendingSends.current.has(session.id) || active ||
           (queued && !canStartQueuedMessage(currentState.current, session.id, runId))) return false;
       const retry = !!request && !queued && !continuation;
       if (continuation && [...currentState.current.runs].reverse().find(run=>run.sessionId===session.id)?.state!=='interrupted') return false;

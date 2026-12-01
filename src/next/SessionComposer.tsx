@@ -5,9 +5,9 @@ import type {ChangeState} from './Sessions';
 import {changeQueuedMessage,moveQueuedMessage,pauseChatQueue,resumeChatQueue,type QueuedMessage} from './chat-queue';
 import {useSessionFiles} from './SessionFiles';
 import type {ChatFile} from './session-files';
+import {draftKey} from './session-local-state';
 import './session-queue.css';
 
-const draftKey=(id:string)=>`northstar-session-draft:${id}`;
 const noFiles:ChatFile[]=[];
 const draftLimit=20000;
 function readDraft(session:AgentSession){try{return localStorage.getItem(draftKey(session.id))??session.draft;}catch{return session.draft;}}

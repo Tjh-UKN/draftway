@@ -43,6 +43,7 @@ import {useWorkspaceDrag} from './workspace-drag';
 import {ManagementMenu, type ManagementAction} from './ManagementMenu';
 import {assertSessionsIdle, deleteSessions, deleteWorkspace, renameSession} from './session-management';
 import {DeleteDialog, RenameSessionDialog, SessionManagement} from './SessionManagement';
+import {clearSessionLocalState} from './session-local-state';
 import {LocalServices, type LocalService} from './LocalServices';
 import {DesktopWindowControls} from './DesktopWindowControls';
 
@@ -132,7 +133,14 @@ export default function Workbench() {
     assertSessionsIdle(current.current, ids);
     if (agents) await agents.remove(ids, target.kind === 'workspace' ? target.id : undefined);
     change(s => target.kind === 'workspace' ? deleteWorkspace(s, target.id) : deleteSessions(s, ids));
+    clearSessionLocalState(ids);
     setDialog(null); setNewNodeId(null); setInbox(false);
+  }
+  function requestSessionDeletion(session: AgentSession) {
+    setDeletion({kind:'session', id:session.id, name:session.title});
+  }
+  function canDeleteSession(session: AgentSession) {
+    return !persistence.readOnly && (!!agents || session.integrationId === 'demo-agent');
   }
   async function renameManagedSession(id: string, title: string) {
     if (!persistence.ready || persistence.readOnly) throw Error('工作区尚未就绪，请稍后重试。');
@@ -338,7 +346,17 @@ export default function Workbench() {
               <BackendPicker text="新建会话" label={`在${selected.title}中新建会话`} onChoose={agent => startSession(agent, selected.id)}
                 onOpen={() => {setInbox(false); updateSpace(w => ({...w, sessionPanelOpen: false}));}} onLink={() => setDialog('link')}/>
             </div>
-            {nodeSessions.map(session => <SessionRow key={session.id} state={state} session={session} onOpen={() => openAgent(session.id)}/>)}
+            {nodeSessions.map(session => {
+              const busy = state.runs.some(run => run.sessionId === session.id && (run.state === 'running' || run.state === 'needs_input'));
+              return <div className="managed-session-row" data-session-id={session.id} key={session.id}>
+                <SessionRow state={state} session={session} onOpen={() => openAgent(session.id)}/>
+                {canDeleteSession(session) && <div className="session-row-actions">
+                  <button type="button" className="icon-button danger-text" aria-label={`删除会话：${session.title}`}
+                    title={busy?'请先停止当前执行，再删除会话':'删除会话'} disabled={busy}
+                    onClick={() => requestSessionDeletion(session)}><Trash2 size={14}/></button>
+                </div>}
+              </div>;
+            })}
           </section>
           <section className="node-detail-section">
             <div className="detail-section-heading"><h3>更新记录{updates.length > 0 && <span className="detail-count">{updates.length}</span>}</h3></div>
@@ -493,10 +511,15 @@ export default function Workbench() {
         if (tab.kind === 'business') return <BusinessView workspaceId={space.id} tab={tab} active={active&&!knowledgeOpen} onChange={updateTab} flush={persistence.flush} onWorkspace={()=>change(s=>selectWorkspaceTab(s,space.id))}/>;
         if (tab.kind === 'report') return <ReportView workspaceId={space.id} tab={tab} onDashboard={() => updateSpace(w => ({...w, dock: openDockTab(w.dock, {id: w.dock.tabs.find(t=>t.kind==='browser'&&t.url===tab.url)?.id||crypto.randomUUID(), kind: 'browser', title: 'PR 检视看板', url: tab.url})}))}/>;
         const session = state.sessions.find(s => s.id === tab.sessionId)!;
-        return <SessionView state={state} session={session} active={active&&!knowledgeOpen} visible={visible&&!knowledgeOpen} change={change} onNode={id => {const nodeId = id || session.nodeId; if (nodeId) openNode(nodeId);}}/>;
+        return <SessionView state={state} session={session} active={active&&!knowledgeOpen} visible={visible&&!knowledgeOpen} change={change}
+          onDelete={canDeleteSession(session) ? () => requestSessionDeletion(session) : undefined}
+          onNode={id => {const nodeId = id || session.nodeId; if (nodeId) openNode(nodeId);}}/>;
       }}/></div>
       {knowledgeVisited&&<div className="personal-knowledge-host" hidden={!knowledgeOpen}>{knowledge.error&&<p className="knowledge-collection-error" role="alert">{knowledge.error}<button className="text-button" onClick={knowledge.retry}>重试入库</button></p>}<BusinessView workspaceId="personal" tab={personalKnowledgeTab} active={knowledgeOpen} onChange={tab=>{if(tab.kind==='business'&&tab.page!=='knowledge'){setKnowledgeVisited(false);openBusiness(tab.page);}}} flush={persistence.flush} onWorkspace={()=>setKnowledgeOpen(false)}/></div>}
-      {!knowledgeOpen&&space.sessionPanelOpen && <aside className="workspace-session-panel" id="workspace-session-panel" aria-label="当前工作区会话"><header><h2>会话记录（{sessions.length}）</h2><button className="icon-button" aria-label="收起会话面板" onClick={() => updateSpace(w => ({...w, sessionPanelOpen: false}))}><X size={16}/></button></header><SessionManagement key={space.id} state={state} workspaceId={space.id} disabled={!persistence.ready || persistence.readOnly} onOpen={openAgent} onRename={renameManagedSession} onDelete={session => setDeletion({kind: 'session', id: session.id, name: session.title})}/></aside>}
+      {!knowledgeOpen&&space.sessionPanelOpen && <aside className="workspace-session-panel" id="workspace-session-panel" aria-label="当前工作区会话">
+        <header><h2>会话记录（{sessions.length}）</h2><button className="icon-button" aria-label="收起会话面板" onClick={() => updateSpace(w => ({...w, sessionPanelOpen: false}))}><X size={16}/></button></header>
+        <SessionManagement key={space.id} state={state} workspaceId={space.id} disabled={!persistence.ready || persistence.readOnly} onOpen={openAgent} onRename={renameManagedSession} onDelete={requestSessionDeletion}/>
+      </aside>}
 
     </div>
     </div>
