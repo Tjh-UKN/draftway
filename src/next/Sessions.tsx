@@ -1,6 +1,6 @@
 import {useCallback,useEffect,useId,useMemo,useRef,useState} from 'react';
-import {Check, ChevronRight, CircleAlert, Files, LoaderCircle, MessageSquare, PanelsLeftRight, Terminal} from 'lucide-react';
-import {latestRun, placeArtifact, sessionNodeIds, statusNames, type AgentSession, type WorkbenchState} from './core';
+import {ChevronRight, CircleAlert, Files, LoaderCircle, MessageSquare, PanelsLeftRight, Terminal} from 'lucide-react';
+import {latestRun, sessionNodeIds, statusNames, type AgentSession, type WorkbenchState} from './core';
 import {sessionAdapter} from './adapters';
 import {agentNames} from './integrations';
 import {modelCatalogDirectory, useAgentRuntime, type AgentModelOptions} from './NativeAgents';
@@ -90,6 +90,8 @@ export function SessionView({state, session, change, onNode, active = true, visi
   const run = latestRun(state, session.id);
   const sendingMessageId=run?.state==='running'&&run.pendingText!==undefined?`${run.id}-user`:undefined;
   const busy = run?.state === 'running' || run?.state === 'needs_input';
+  const canSteer=canSend&&hasModelOptions&&!!session.sourceId&&run?.state==='running'&&!run.stopping&&
+    !session.requests?.length&&(run.phase==='executing'||run.phase==='responding');
   const space = state.spaces.find(s => s.id === session.workspaceId)!;
   const nodeId = sessionNodeIds(session).find(id => space.nodes.some(node => node.id === id));
   const node = space.nodes.find(item => item.id === nodeId);
@@ -159,11 +161,11 @@ export function SessionView({state, session, change, onNode, active = true, visi
         })}>继续</button>}
       </section>}
       {run?.state === 'cancelled' && <p className="quiet-note">本轮已停止。</p>}
-      {state.artifacts.filter(a => a.sessionId === session.id).map(artifact => {const placed = space.nodes.find(n => n.sourceArtifactId === artifact.id); return <details className="artifact" key={artifact.id}><summary><Check size={14}/>{artifact.title}</summary><p>{artifact.text}</p><button className="text-button" disabled={!placed && space.nodes.length >= 250} onClick={() => {const at = Date.now(); change(current => placeArtifact(current, artifact.id, at)); onNode(placed?.id || `artifact-${artifact.id}`);}}>{placed ? '查看地图节点' : '保留到地图'}<ChevronRight size={13}/></button></details>;})}
       {run?.context && <details className="artifact"><summary>本轮引用的节点与材料</summary><pre className="material-text">{run.context}</pre></details>}
     </SessionTranscript>
     <SessionComposer key={session.id} ref={composer} dropSurface={surface} session={session} change={change} active={active&&visible} busy={busy} stopping={!!run?.stopping}
       disabled={demo?!adapter:!runtime||!!runtime.readOnly} canSend={canSend} onSend={send} onStop={stop} queueEnabled={!demo}
+      onSteer={canSteer&&runtime?(text,files,queued)=>runtime.steer(session.id,run.id,text,files,queued):undefined}
       request={!demo&&runtime&&!runtime.readOnly&&!!session.requests?.length&&session.requests.map(request=><SessionRequest key={request.id} request={request} onRespond={answer=>runtime.respond(session.id,request.id,answer)}/>)}
       options={runtime && hasModelOptions && <AgentComposerOptions provider={provider} options={currentOptions?.options}
         error={currentOptions?.error ?? (runtime.readOnly ? '会话为只读' : !session.nativeRevision ? session.connectionError : undefined)}

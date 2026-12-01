@@ -31,6 +31,59 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let backend = std::env::var("NORTHSTAR_AGENT_BACKEND").unwrap_or_else(|_| "codex".into());
     let passthrough_test=std::env::var_os("NORTHSTAR_PASSTHROUGH_ONLY").is_some();
     let session = host.create("smoke".into(), "smoke-workspace".into(), if passthrough_test {Some("root".into())}else{None}, backend.clone(), "新的会话".into(), None)?;
+    if std::env::var_os("NORTHSTAR_STEER_ONLY").is_some() {
+        if !["codex","pi","claude"].contains(&backend.as_str()) {return Err("Steering probe requires a supported backend".into());}
+        if std::env::var_os("DRAFTWAY_STEER_FIXTURE_READ").is_some() {
+            std::fs::write(std::path::Path::new(&session.cwd).join("steer-fixture.txt"),"local read fixture")?;
+        }
+        host.send_with_options(&session.id, "steer-run".into(), "Read this message and stay active briefly. Do not use tools.".into(),
+            std::env::var("DRAFTWAY_STEER_TEST_MODEL").ok(), None, Vec::new())?;
+        let started = Instant::now();
+        let signal = std::env::var_os("DRAFTWAY_STEER_MODEL_SIGNAL");
+        let turn = loop {
+            let active = host.session(&session.id)?;
+            let run = active.runs.last().ok_or("Missing turn")?;
+            if run.state != "running" {return Err(format!("Turn ended before steering: {:?}", run.error).into());}
+            if let Some(turn) = &run.source_turn_id {
+                let ready = backend == "codex" || matches!(serde_json::to_value(run.phase)?.as_str(), Some("executing" | "responding"));
+                if ready && signal.as_ref().is_none_or(|path|std::path::Path::new(path).is_file()) {break turn.clone();}
+            }
+            if started.elapsed() > Duration::from_secs(30) {return Err(format!("{backend} turn did not start").into());}
+            std::thread::sleep(Duration::from_millis(30));
+        };
+        let text = "Switch to a shorter response.".to_owned();
+        assert!(host.steer(&session.id, "stale-run", "wrong", text.clone(), Vec::new()).is_err());
+        if let Some(start) = std::env::var_os("DRAFTWAY_STEER_MODEL_START") {std::fs::write(start,"ready")?;}
+        let updated = host.steer(&session.id, "steer-run", "sample", text.clone(), Vec::new())?;
+        let expected_runs = std::env::var("DRAFTWAY_STEER_EXPECTED_RUNS").as_deref().unwrap_or("1").parse::<usize>()?;
+        assert_eq!(updated.runs.len(), expected_runs);
+        assert_eq!(updated.runs[0].source_turn_id.as_deref(), Some(turn.as_str()));
+        host.steer(&session.id, "steer-run", "sample", text.clone(), Vec::new())?;
+        if let Some(release) = std::env::var_os("DRAFTWAY_STEER_MODEL_RELEASE") {
+            std::fs::write(release,"ready")?;
+            assert_eq!(wait(&host,&session.id)?.runs.len(),1);
+        } else if backend == "claude" {
+            let result=wait(&host,&session.id)?;
+            assert_eq!(result.runs.len(),expected_runs);
+            assert!(result.runs.iter().all(|run|run.state=="succeeded"));
+            assert!(result.messages.iter().any(|item|item.id.starts_with(&format!("{}-assistant",result.runs.last().unwrap().id))));
+        } else {
+            assert_eq!(host.stop(&session.id)?.runs[0].state, "cancelled");
+            if std::env::var_os("DRAFTWAY_STEER_TEST_RESUME").is_some() {
+                host.send(&session.id,"after-steer-stop".into(),"Confirm the new turn after Stop.".into())?;
+                let resumed = wait(&host,&session.id)?;
+                assert_eq!(resumed.runs.len(),2);
+                assert_eq!(resumed.runs[1].id,"after-steer-stop");
+            }
+        }
+        host.shutdown();
+        let stored = AgentHost::open(root.clone(), Arc::new(|_| {}))?.session(&session.id)?;
+        let receipts: Vec<_> = stored.messages.iter().filter(|message| message.id == "steer-sample").collect();
+        assert_eq!(receipts.len(), 1);
+        assert_eq!(receipts[0].text, text);
+        println!("{}", json!({"backend":backend,"runs":stored.runs.len(),"passed":["stale turn rejected","provider turn attributed","repeat id sends once","receipt survives restart"],"dataPath":root}));
+        return Ok(());
+    }
     if backup_test {
         if backend!="pi"{return Err("Portable provider-file recovery probe uses Pi".into());}
         std::fs::write(std::path::Path::new(&session.cwd).join("workspace-location.txt"),"NORTHSTAR_OLD_LOCATION")?;

@@ -1,5 +1,5 @@
 import {memo,useCallback,useEffect,useImperativeHandle,useLayoutEffect,useRef,useState,type ReactNode,type Ref,type RefObject} from 'react';
-import {ArrowUp,Clock3,GripVertical,Pencil,Play,Square,Trash2} from 'lucide-react';
+import {ArrowUp,Clock3,CornerDownRight,GripVertical,Pencil,Play,Square,Trash2} from 'lucide-react';
 import type {AgentSession} from './core';
 import type {ChangeState} from './Sessions';
 import {changeQueuedMessage,moveQueuedMessage,pauseChatQueue,resumeChatQueue,type QueuedMessage} from './chat-queue';
@@ -14,10 +14,11 @@ function readDraft(session:AgentSession){try{return localStorage.getItem(draftKe
 
 export interface SessionComposerHandle {quote: (text: string) => void}
 
-export const SessionComposer=memo(function SessionComposer({ref,session,change,active,busy,stopping,disabled,canSend,onSend,onStop,options,queueEnabled=false,request,dropSurface}:{
+export const SessionComposer=memo(function SessionComposer({ref,session,change,active,busy,stopping,disabled,canSend,onSend,onStop,onSteer,options,queueEnabled=false,request,dropSurface}:{
   ref?:Ref<SessionComposerHandle>;
   session:AgentSession;change:ChangeState;active:boolean;busy:boolean;stopping:boolean;
   disabled:boolean;canSend:boolean;onSend:(text:string,files:ChatFile[])=>boolean|void;onStop:()=>void;
+  onSteer?:(text:string,files:ChatFile[],queued?:QueuedMessage)=>Promise<void>;
   options?:ReactNode;
   queueEnabled?:boolean;
   request?:ReactNode;
@@ -25,6 +26,9 @@ export const SessionComposer=memo(function SessionComposer({ref,session,change,a
 }){
   const [draft,setDraft]=useState(()=>readDraft(session));
   const [draftError,setDraftError]=useState('');
+  const [steerError,setSteerError]=useState('');
+  const [steerPending,setSteerPending]=useState(false);
+  const steering=useRef(false);
   const local=useRef({value:draft,committed:session.draft,dirty:draft!==session.draft});
   const input=useRef<HTMLTextAreaElement>(null),composing=useRef(false);
   const historyIndex=useRef<number|null>(null);
@@ -45,7 +49,7 @@ export const SessionComposer=memo(function SessionComposer({ref,session,change,a
   },[session.id]);
   useImperativeHandle(ref,()=>({quote(text){
     const element=input.current;
-    if(!element||disabled||composing.current)return;
+    if(!element||disabled||composing.current||steering.current)return;
     const {value}=local.current;
     const start=value.length;
     const available=draftLimit-start-(start?2:0);
@@ -56,7 +60,7 @@ export const SessionComposer=memo(function SessionComposer({ref,session,change,a
     quoteCaret.current=next.length;
     updateDraft(next);
   }}),[disabled,updateDraft]);
-  const fileControls=useSessionFiles({id:session.id,enabled:active&&!disabled&&queueEnabled&&canSend,files,onChangeFiles:updateFiles,value:draft,onChangeValue:updateDraft,input,dropSurface});
+  const fileControls=useSessionFiles({id:session.id,enabled:active&&!disabled&&queueEnabled&&canSend&&!steerPending,files,onChangeFiles:updateFiles,value:draft,onChangeValue:updateDraft,input,dropSurface});
   const flush=useCallback(()=>{
     if(!local.current.dirty)return;
     const value=local.current.value;local.current.committed=value;local.current.dirty=false;
@@ -83,10 +87,33 @@ export const SessionComposer=memo(function SessionComposer({ref,session,change,a
     if(quoteCaret.current!==null){element.focus();element.setSelectionRange(quoteCaret.current,quoteCaret.current);quoteCaret.current=null;}
   },[draft]);
   function send(){
-    const text=local.current.value;if((busy&&!queueing)||!canSend||(!text.trim()&&!files.length)||composing.current)return;
+    const text=local.current.value;if((busy&&!queueing)||!canSend||(!text.trim()&&!files.length)||composing.current||steering.current)return;
     if(onSend(text,files)===false)return;
+    setSteerError('');
     historyIndex.current=null;
     local.current={value:'',committed:'',dirty:false};setDraft('');try{localStorage.removeItem(draftKey(session.id));}catch{/* Workspace and provider records remain authoritative. */}
+  }
+  async function steer(queued?:QueuedMessage){
+    if(!onSteer||steering.current||editing||!canSend||composing.current)return;
+    const text=queued?.text??local.current.value;
+    const attachments=queued?queued.files??noFiles:files;
+    if(!text.trim()&&!attachments.length)return;
+    steering.current=true;
+    setSteerError('');
+    setSteerPending(true);
+    try{
+      await onSteer(text,attachments,queued);
+      if(!queued){
+        historyIndex.current=null;
+        if(local.current.value===text){updateDraft('');flush();}
+        if(attachments.length)updateFiles([]);
+      }
+    }catch(error){
+      setSteerError(`${queued?'插话未确认。':'插话未确认，原草稿仍在。'} ${error instanceof Error?error.message:String(error)}`);
+    }finally{
+      steering.current=false;
+      setSteerPending(false);
+    }
   }
   function recall(direction:-1|1){
     const current=historyIndex.current;
@@ -110,40 +137,55 @@ export const SessionComposer=memo(function SessionComposer({ref,session,change,a
     setEditing(null);
   }
   function move(messageId:string,targetId:string,sendNow=false){
-    if(canSend&&!editing)change(state=>moveQueuedMessage(state,session.id,messageId,targetId,sendNow));
+    if(canSend&&!editing&&!steering.current)change(state=>moveQueuedMessage(state,session.id,messageId,targetId,sendNow));
   }
   return <div className="session-composer isolated-composer">
     {!!messages.length&&<section className="chat-queue" aria-label="消息队列">
       <header><span role="status">{session.queuePaused?'队列已暂停':'排队中'} · {messages.length} 条</span>
-        {session.queuePaused&&<button type="button" className="text-button" disabled={!canSend||busy||!!editing} onClick={()=>change(state=>resumeChatQueue(state,session.id))}>继续发送</button>}
+        {session.queuePaused&&<button type="button" className="text-button" disabled={!canSend||busy||!!editing||steerPending} onClick={()=>change(state=>resumeChatQueue(state,session.id))}>继续发送</button>}
       </header>
       <ol>{messages.map((message,index)=><li key={message.id} data-drop-target={dropTarget===message.id||undefined}
         onDragOver={event=>{if(dragging.current&&dragging.current!==message.id){event.preventDefault();event.dataTransfer.dropEffect='move';setDropTarget(message.id);}}}
         onDrop={event=>{if(dragging.current){event.preventDefault();move(dragging.current,message.id);}dragging.current=null;setDropTarget(null);}}>
         {editing?.id===message.id?<QueuedEditor id={session.id} message={message} enabled={canSend&&active} onFinish={(text,files)=>finishEdit(message,text,files)}/>:<>
-          <button type="button" className="queue-grip" draggable={canSend&&!editing&&messages.length>1}
-            aria-label="移动排队消息" title="拖动，或按 ↑ / ↓ 调整顺序" disabled={!canSend||!!editing||messages.length<2}
+          <button type="button" className="queue-grip" draggable={canSend&&!editing&&!steerPending&&messages.length>1}
+            aria-label="移动排队消息" title="拖动，或按 ↑ / ↓ 调整顺序" disabled={!canSend||!!editing||steerPending||messages.length<2}
             onDragStart={event=>{dragging.current=message.id;event.dataTransfer.setData('text/plain',message.id);event.dataTransfer.effectAllowed='move';}}
             onDragEnd={()=>{dragging.current=null;setDropTarget(null);}}
             onKeyDown={event=>{const target=messages[index+(event.key==='ArrowUp'?-1:event.key==='ArrowDown'?1:0)];if(target&&target!==message){event.preventDefault();move(message.id,target.id);}}}><GripVertical size={14}/></button>
           <Clock3 size={13} className="queue-clock" aria-hidden="true"/>
           <span className="chat-queue-preview" title={message.text}>{message.text}{message.files?.length ? <small>{message.files.map(file=>file.name).join('、')}</small>:null}</span>
-          {!busy&&<button type="button" className="queue-action" title="发送这条消息" aria-label="发送这条排队消息" disabled={!canSend||!!editing} onClick={()=>move(message.id,messages[0].id,true)}><Play size={13}/></button>}
-          <button type="button" className="queue-action" title="编辑排队消息" aria-label="编辑排队消息" disabled={!canSend||!!editing} onClick={()=>{change(state=>pauseChatQueue(state,session.id));setEditing({id:message.id,wasPaused:!!session.queuePaused});}}><Pencil size={13}/></button>
-          <button type="button" className="queue-action" title="移除排队消息" aria-label="移除排队消息" disabled={!canSend||!!editing} onClick={()=>change(state=>changeQueuedMessage(state,session.id,message.id))}><Trash2 size={13}/></button>
+          {onSteer&&<button type="button" className="queue-action" title="插入当前轮次" aria-label="把这条排队消息插入当前轮次" disabled={!canSend||!!editing||steerPending} onClick={()=>void steer(message)}><CornerDownRight size={14}/></button>}
+          {!busy&&<button type="button" className="queue-action" title="发送这条消息" aria-label="发送这条排队消息" disabled={!canSend||!!editing||steerPending} onClick={()=>move(message.id,messages[0].id,true)}><Play size={13}/></button>}
+          <button type="button" className="queue-action" title="编辑排队消息" aria-label="编辑排队消息" disabled={!canSend||!!editing||steerPending} onClick={()=>{change(state=>pauseChatQueue(state,session.id));setEditing({id:message.id,wasPaused:!!session.queuePaused});}}><Pencil size={13}/></button>
+          <button type="button" className="queue-action" title="移除排队消息" aria-label="移除排队消息" disabled={!canSend||!!editing||steerPending} onClick={()=>change(state=>changeQueuedMessage(state,session.id,message.id))}><Trash2 size={13}/></button>
         </>}
       </li>)}</ol>
     </section>}
     {request&&<div className="composer-request">{request}</div>}
     <div className="composer-surface">
+    {steerError&&<p className="composer-steer-status" role="alert">{steerError}</p>}
+    {steerPending&&<p className="composer-steer-status" role="status">正在确认插话…</p>}
     {fileControls.dropActive&&<div className="chat-file-drop-target" role="status">松开添加附件</div>}
     {fileControls.chips}
     {fileControls.suggestions}
-    <textarea ref={input} {...fileControls.textareaProps} aria-label="会话消息" placeholder={queueing?'输入后续消息…':'输入消息…'} value={draft} maxLength={draftLimit} disabled={disabled} rows={2}
+    <textarea ref={input} {...fileControls.textareaProps} aria-label="会话消息" aria-keyshortcuts={onSteer?'Control+Enter Control+Shift+Enter Meta+Enter Meta+Shift+Enter':undefined}
+      placeholder={queueing?'输入后续消息…':'输入消息…'} value={draft} maxLength={draftLimit} disabled={disabled} readOnly={steerPending} rows={2}
       onBlur={()=>{fileControls.onBlur();flush();}} onCompositionStart={()=>{composing.current=true;}} onCompositionEnd={()=>{composing.current=false;}}
-      onChange={event=>{historyIndex.current=null;updateDraft(event.target.value);}}
+      onChange={event=>{historyIndex.current=null;setSteerError('');updateDraft(event.target.value);}}
       onKeyDown={event=>{
-        if(event.nativeEvent.isComposing||composing.current||event.nativeEvent.keyCode===229||fileControls.handleKeyDown(event))return;
+        if(event.nativeEvent.isComposing||composing.current||event.nativeEvent.keyCode===229)return;
+        if(event.key==='Enter'&&(event.ctrlKey||event.metaKey)&&!event.altKey&&(busy||emptyDraft&&messages.length)){
+          event.preventDefault();
+          if(event.repeat||steering.current)return;
+          const queued=event.shiftKey||emptyDraft?messages[0]:undefined;
+          if((event.shiftKey||emptyDraft)&&!queued)return;
+          if(onSteer)void steer(queued);
+          else if(!busy&&queued)move(queued.id,messages[0].id,true);
+          else setSteerError('当前轮次暂不能插话。按 Enter 可加入队列。');
+          return;
+        }
+        if(steering.current||fileControls.handleKeyDown(event))return;
         const field=event.currentTarget;
         if(!event.altKey&&!event.ctrlKey&&!event.metaKey&&!event.shiftKey&&
           ((event.key==='ArrowUp'&&field.selectionStart===field.selectionEnd&&(historyIndex.current!==null||!draft))||
@@ -151,9 +193,11 @@ export const SessionComposer=memo(function SessionComposer({ref,session,change,a
         if(event.key==='Enter'&&!event.shiftKey){event.preventDefault();send();}
       }}/>
     <div className="composer-toolbar chat-composer-actions">{fileControls.picker}{options}<span className="composer-key-hint" role={draftError?'alert':undefined}>{draftError}</span>
-      {queueing&&<button type="button" className="outline-button chat-queue-add" disabled={emptyDraft||!canSend} onClick={send}>加入队列</button>}
+      {queueing&&<button type="button" className="outline-button chat-queue-add" disabled={emptyDraft||!canSend||steerPending} onClick={send}>加入队列</button>}
+      {onSteer&&(!emptyDraft||steerPending)&&<button type="button" className="icon-button" title="插话（Ctrl+Enter）" aria-label="插话到当前轮次"
+        disabled={!canSend||steerPending||!!editing} onClick={()=>void steer()}><CornerDownRight size={16}/></button>}
       {busy&&<button type="button" className="icon-button stop-button" disabled={disabled||stopping} aria-label="停止生成" title="停止生成" onClick={onStop}><Square size={13} fill="currentColor"/></button>}
-      {!busy&&!queueing&&<button type="button" className="send-button" aria-label="发送消息" title="发送消息（Enter） · 换行（Shift+Enter）" disabled={emptyDraft||!canSend} onClick={send}><ArrowUp size={17}/></button>}
+      {!busy&&!queueing&&<button type="button" className="send-button" aria-label="发送消息" title="发送消息（Enter） · 换行（Shift+Enter）" disabled={emptyDraft||!canSend||steerPending} onClick={send}><ArrowUp size={17}/></button>}
     </div>
     </div>
   </div>;

@@ -105,3 +105,13 @@ it('reconciles a pre-dispatch snapshot without sending a native run that already
   expect(hydrated.sessions[0]).toMatchObject({queuedMessages:[second],queuePaused:true});
   expect(hydrated.sessions[0].messages).toEqual(native.messages);
 });
+
+it('does not send a queue entry again after its steering receipt reloads',()=>{
+  const state=enqueueChatMessage(enqueueChatMessage(setup(),'a',first),'a',second);
+  const native: NativeSession={id:'a',workspaceId:'design',nodeId:null,backend:'codex',title:'Chat',cwd:'C:/project',sourceId:'thread',
+    createdAt:1,revision:2,messages:[{id:`steer-${first.id}`,role:'user',text:first.text,files:[file],at:4}],
+    runs:[{id:'current',state:'succeeded',startedAt:3,finishedAt:5,error:null}],requests:[],error:null};
+  const repaired=mergeNativeSession(state,native);
+  expect(repaired.sessions[0].queuedMessages).toEqual([second]);
+  expect(canStartQueuedMessage(repaired,'a',first.id)).toBe(false);
+});

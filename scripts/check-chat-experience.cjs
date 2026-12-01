@@ -25,6 +25,8 @@ try { playwright = require('playwright'); } catch {
       messages.at(-2).text = '最后一条指令\n' + Array(17).fill('这是一条用于验证折叠和搜索的历史指令。').join('\n') + '\n测试折叠关键字';
       messages.at(-1).text = '这是可以引用的段落。\n\n```js\nconst ready = true;\n```';
       state.sessions[0].messages = messages;
+      state.runs = [{id:'legacy',sessionId:'qa-chat',state:'succeeded',outcome:'succeeded',startedAt:1,dueAt:2}];
+      state.artifacts = [{id:'legacy-artifact',sessionId:'qa-chat',runId:'legacy',title:'旧版自动副本',text:messages.at(-1).text}];
       localStorage.setItem(core.shellStorageKey, JSON.stringify(state));
     });
     await page.reload();
@@ -35,6 +37,21 @@ try { playwright = require('playwright'); } catch {
     await fold.click();
     assert.equal(await lastPrompt.getByRole('button', {name: '收起消息'}).getAttribute('aria-expanded'), 'true');
     await lastPrompt.getByRole('button', {name: '收起消息'}).click();
+    assert.equal(await log.getByText('旧版自动副本', {exact:true}).count(), 0);
+    const lastReply = log.locator('[data-message-id="reply-23"]');
+    await lastPrompt.getByRole('button', {name:'折叠本轮回复'}).click();
+    await lastReply.waitFor({state:'hidden'});
+    await draft.press('Control+f');
+    await page.getByRole('textbox', {name:'查找会话内容'}).fill('可以引用的段落');
+    await lastReply.waitFor();
+    await page.getByRole('button', {name:'关闭查找'}).click();
+    await lastReply.waitFor({state:'hidden'});
+    await page.reload();
+    const unfold=lastPrompt.getByRole('button', {name:'展开本轮回复'});
+    await unfold.waitFor();
+    assert.equal(await unfold.getAttribute('aria-expanded'),'false');
+    await unfold.press('Enter');
+    await lastReply.waitFor();
     await draft.press('ArrowUp');
     assert.match(await draft.inputValue(), /^最后一条指令/);
     await draft.press('ArrowUp');
@@ -123,8 +140,24 @@ try { playwright = require('playwright'); } catch {
     await page.getByLabel('测试回答').getByText(/当前结果/).waitFor();
     const answer = await page.getByLabel('测试回答').textContent();
     assert.deepEqual(JSON.parse(answer), {answers:{format:{answers:['表格']},scope:{answers:['当前结果']}}});
+    await draft.fill('插话会失败');
+    await draft.press('Control+Enter');
+    await page.getByRole('alert').filter({hasText:'模拟轮次已结束'}).waitFor();
+    assert.equal(await draft.inputValue(),'插话会失败');
+    await draft.fill('先把会话标题改短');
+    await draft.press('Control+Enter');
+    await page.getByLabel('插话回执').filter({hasText:'先把会话标题改短'}).waitFor();
+    assert.equal(await draft.inputValue(),'');
+    await draft.fill('独立的草稿');
+    await draft.press('Control+Shift+Enter');
+    await page.getByLabel('插话回执').filter({hasText:'只整理当前结果'}).waitFor();
+    assert.equal(await draft.inputValue(),'独立的草稿');
+    await draft.fill('');
+    await draft.press('Control+Enter');
+    await page.getByLabel('插话回执').filter({hasText:'先检查文档'}).waitFor();
+    assert.equal(await queue.count(),0);
     assert.deepEqual(errors, []);
-    console.log('PASS: transcript, folding, search, prompt recall, history rail, quoting, drafts, layout, queue, model menu and interactive questions');
+    console.log('PASS: transcript, folding, search, prompt recall, history rail, quoting, drafts, layout, queue, model menu, interactive questions and steering shortcuts');
   } finally {
     await browser.close();
   }

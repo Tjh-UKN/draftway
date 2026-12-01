@@ -1,14 +1,13 @@
 import {describe, expect, it} from 'vitest';
-import {createSession, initialWorkbench, parseWorkbench, startDemoRun, advanceDemoRuns, placeArtifact, openSession} from './core';
+import {createSession, initialWorkbench, parseWorkbench, startDemoRun, advanceDemoRuns, openSession} from './core';
 import {deleteSessions, deleteWorkspace, renameSession} from './session-management';
 import {mergeBackground} from './background-state';
 
 describe('workspace and session management', () => {
   function fixture() {
     let state = createSession(initialWorkbench(), 'design', 'simplicity', 's', 1);
-    state = startDemoRun(state, 's', 'Keep on map', 'succeeded', 'r', 2);
+    state = startDemoRun(state, 's', 'Keep on map', 'succeeded', 'r', 2, 'artifact');
     state = advanceDemoRuns(state, 8000);
-    state = placeArtifact(state, state.artifacts[0].id, 5001);
     state.sessions[0].draft = 'Draft';
     return state;
   }

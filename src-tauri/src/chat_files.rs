@@ -16,7 +16,7 @@ pub enum FileKind {
     Attachment,
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct ChatFile {
     kind: FileKind,
     path: String,

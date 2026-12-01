@@ -40,7 +40,7 @@ describe('workspace shell records and lifecycle', () => {
     state = startDemoRun(state, 'two', 'Two', 'failed', 'r2', 0);
     state = advanceDemoRuns(state, 7001);
     expect(state.notices).toHaveLength(2);
-    expect(state.artifacts).toHaveLength(1);
+    expect(state.artifacts).toHaveLength(0);
     state = openSession(state, 'one');
     expect(state.sessions.find(s => s.id === 'two')?.unread).toBe(true);
     expect(state.notices.find(n => n.sessionId === 'two')?.read).toBe(false);
@@ -60,7 +60,7 @@ describe('workspace shell records and lifecycle', () => {
     state = advanceDemoRuns(state, 12001);
     expect(state.runs[0].state).toBe('succeeded');
     expect(state.notices).toHaveLength(1);
-    expect(state.artifacts).toHaveLength(1);
+    expect(state.artifacts).toHaveLength(0);
     expect(state.sessions[0].messages).toHaveLength(3);
     expect(advanceDemoRuns(state, 13000)).toBe(state);
   });
@@ -157,21 +157,22 @@ describe('workspace shell records and lifecycle', () => {
     expect(closed.spaces[0].sessionTabs.activeId).toBe('three');
     expect(closed.spaces[1].sessionTabs.activeId).toBe('workspace');
   });
-  it('creates result nodes only for an explicit map action or a manually retained result', () => {
+  it('keeps ordinary replies in the transcript and retains explicitly created map artifacts', () => {
     let state = createSession(initialWorkbench(), 'design', null, 'one', 0);
     const before = state.spaces[0].nodes.length;
     state = startDemoRun(state, 'one', 'Reply only', 'succeeded', 'r1', 0);
     state = advanceDemoRuns(state, 7001);
     expect(state.spaces[0].nodes).toHaveLength(before);
-    state = placeArtifact(state, 'r1-artifact', 8000);
-    expect(state.spaces[0].nodes).toHaveLength(before + 1);
-    state = placeArtifact(state, 'r1-artifact', 9000);
-    expect(state.spaces[0].nodes).toHaveLength(before + 1);
+    expect(state.artifacts).toEqual([]);
+    expect(state.sessions[0].messages.at(-1)?.role).toBe('assistant');
     state = startDemoRun(state, 'one', 'Retain result', 'succeeded', 'r2', 10000, 'artifact');
     state = advanceDemoRuns(state, 17001);
-    expect(state.spaces[0].nodes).toHaveLength(before + 2);
+    expect(state.spaces[0].nodes).toHaveLength(before + 1);
+    expect(state.artifacts).toHaveLength(1);
     expect(state.spaces[0].nodes.at(-1)?.updates?.[0].sessionId).toBe('one');
     expect(sessionNodeIds(state.sessions[0])).toContain('artifact-r2-artifact');
+    state = placeArtifact(state, 'r2-artifact', 18000);
+    expect(state.spaces[0].nodes).toHaveLength(before + 1);
     expect(parseWorkbench(JSON.parse(JSON.stringify(state)))).toEqual(state);
   });
   it('applies content and progress changes once, with source-session history and unchanged task progress', () => {
@@ -280,4 +281,11 @@ describe('workspace shell records and lifecycle', () => {
   });
 
 });
-it('keeps retained Unicode artifact titles valid for the node schema and native JSON',()=>{let state=createSession(initialWorkbench(),'design',null,'unicode',0);state=startDemoRun(state,'unicode','Test','succeeded','unicode-run',0);state=advanceDemoRuns(state,8000);state.artifacts[0].title='a'+'🚀'.repeat(100);state=placeArtifact(state,state.artifacts[0].id,9000);expect(state.spaces[0].nodes.at(-1)!.title.length).toBeLessThanOrEqual(120);expect(()=>parseWorkbench(JSON.parse(JSON.stringify(state)))).not.toThrow();});
+it('keeps retained Unicode artifact titles valid for the node schema and native JSON',()=>{
+  let state=createSession(initialWorkbench(),'design',null,'unicode',0);
+  state=advanceDemoRuns(startDemoRun(state,'unicode','Test','succeeded','unicode-run',0),8000);
+  state.artifacts.push({id:'legacy-unicode',sessionId:'unicode',runId:'unicode-run',title:'a'+'🚀'.repeat(100),text:'Existing artifact'});
+  state=placeArtifact(state,'legacy-unicode',9000);
+  expect(state.spaces[0].nodes.at(-1)!.title.length).toBeLessThanOrEqual(120);
+  expect(()=>parseWorkbench(JSON.parse(JSON.stringify(state)))).not.toThrow();
+});

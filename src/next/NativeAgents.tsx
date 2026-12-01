@@ -1,4 +1,4 @@
-import {canStartQueuedMessage, pauseChatQueue, useChatQueue, type ChatSend} from './chat-queue';
+import {canStartQueuedMessage, changeQueuedMessage, pauseChatQueue, useChatQueue, type ChatSend, type QueuedMessage} from './chat-queue';
 import type {ChatFile} from './session-files';
 import {createContext, useCallback, useContext, useEffect, useMemo, useRef, useState} from 'react';
 import {invoke, isTauri} from '@tauri-apps/api/core';
@@ -36,6 +36,7 @@ export interface AgentRuntime {
   transcripts?:SessionTranscripts;
   create: (args: {id: string; workspaceId: string; nodeId: string | null; backend: string; title: string; cwd?: string}) => void;
   send: ChatSend; stop: (id: string) => void; respond: (id: string, requestId: string, answer: unknown) => Promise<void>;
+  steer: (id: string, runId: string, text: string, files: ChatFile[], queued?: QueuedMessage) => Promise<void>;
   chooseDirectory: () => Promise<string | null>;
   remove: (ids: string[], workspaceId?: string) => Promise<void>;
   rename: (id: string, title: string) => Promise<void>;
@@ -154,6 +155,27 @@ export function useNativeAgents(_state: WorkbenchState, change: ChangeState, ena
         if (alive.current) setSendSettled(count => count + 1);
       });
       return true;
+    },
+    async steer(id,runId,text,files,queued) {
+      const current=currentState.current;
+      const session=current.sessions.find(session=>session.id===id);
+      const run=current.runs.find(run=>run.id===runId&&run.sessionId===id);
+      if(!session||!Object.hasOwn(agentNames,session.integrationId)||run?.state!=='running'||run.stopping||session.requests?.length||pendingSends.current.has(id))
+        throw Error('当前轮次暂不能插话');
+      if(queued&&!session.queuedMessages?.includes(queued))throw Error('这条排队消息已经变化');
+      pendingSends.current.add(id);
+      try{
+        const updated=await invoke<NativeSession>('agent_steer',{id,runId,messageId:queued?.id??crypto.randomUUID(),text,files});
+        accept(updated);
+        if(queued&&alive.current)change(old=>changeQueuedMessage(old,id,queued.id));
+      }catch(error){
+        // A late or missing receipt must not turn the same queued message into a new turn.
+        if(queued&&alive.current)change(old=>pauseChatQueue(old,id));
+        throw error;
+      }finally{
+        pendingSends.current.delete(id);
+        if(alive.current)setSendSettled(count=>count+1);
+      }
     },
     stop(id) {
       change(old => pauseChatQueue(old, id));

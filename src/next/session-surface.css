@@ -66,7 +66,13 @@
 .message-fold:hover { background: var(--app-hover); }
 .message-meta { display: flex; align-items: center; min-height: 24px; gap: 4px; font-size: 11px; color: var(--app-muted); opacity: 0; }
 .message:hover > .message-meta, .message:focus-within > .message-meta { opacity: 1; }
-.message-meta.message-sending { opacity: 1; }
+.message-meta:is(.message-sending,.message-steered) { opacity: 1; }
+.message-meta:has(.message-turn-toggle) { opacity: 1; }
+@media (hover: hover) {
+  .message-user:not(:hover):not(:focus-within) .message-meta:not(.message-steered):has(.message-turn-toggle) > :not(.message-turn-toggle) { opacity: 0; }
+}
+.message-turn-toggle { display: inline-flex; align-items: center; gap: 4px; padding: 3px 4px; border-radius: 5px; color: var(--app-muted); font-size: 11px; }
+.message-turn-toggle:hover { color: var(--app-text); background: var(--app-hover); }
 .message-meta .message-copy { opacity: 1; border-radius: 5px; padding: 4px; }
 .message-meta .message-copy:hover, .chat-code-block .message-copy:hover { color: var(--app-text); background: var(--app-hover); }
 .message-assistant > .message-meta { margin-left: -4px; }
@@ -143,6 +149,8 @@
   scrollbar-width: thin;
 }
 .composer-surface > textarea::placeholder { color: var(--app-muted); }
+.composer-steer-status { margin: 0; padding: 3px 4px; font-size: 11px; color: var(--app-muted); overflow-wrap: anywhere; }
+.composer-steer-status[role="alert"] { color: var(--app-danger); }
 .session-view .chat-composer-actions { gap: 5px; margin: 3px 0 0; justify-content: flex-start; }
 .chat-composer-actions .composer-key-hint { flex: 1 1 auto; min-width: 0; }
 .session-view .chat-composer-actions :is(.send-button,.stop-button) { flex: 0 0 30px; width: 30px; height: 30px; border-radius: 50%; }

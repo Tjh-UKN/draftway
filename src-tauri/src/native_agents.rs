@@ -19,6 +19,8 @@ mod pi_options;
 mod pi_transcript_repair;
 #[path = "chat_files.rs"]
 mod chat_files;
+#[path = "claude_steering.rs"]
+mod claude_steering;
 pub use chat_files::{ChatFile, FileSuggestion};
 pub use feedback::{Activity, RunPhase};
 pub use options::ModelOptions;
@@ -57,6 +59,7 @@ pub struct Run {
     #[serde(default, skip_serializing_if = "Option::is_none")] pub phase: Option<RunPhase>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")] pub activity: Vec<Activity>,
     #[serde(skip)] pi_messages: PiMessageSequence,
+    #[serde(skip)] claude_steers: Vec<String>,
 }
 
 #[derive(Clone, Default)]
@@ -82,6 +85,11 @@ impl PiMessageSequence {
     fn finish(&mut self) {self.active = None;}
 }
 impl Run {
+    fn start(id: String, at: u64, phase: Option<RunPhase>) -> Self {
+        Self {id,state:"running".into(),started_at:at,finished_at:None,source_turn_id:None,error:None,
+            cancel_requested:false,context:None,phase,activity:Vec::new(),pi_messages:PiMessageSequence::default(),claude_steers:Vec::new()}
+    }
+    fn is_active(&self) -> bool {matches!(self.state.as_str(), "running" | "needs_input")}
     fn advance_phase(&mut self, phase: RunPhase) {self.phase = self.phase.max(Some(phase));}
     fn settle_activity(&mut self) {feedback::settle(&mut self.activity, &self.state);}
 }
@@ -124,6 +132,7 @@ struct ReaderOwner {
     startup_run: String,
     attached: AtomicBool,
     retired: AtomicBool,
+    claude_pending: Mutex<Option<claude_steering::Pending>>,
 }
 impl ReaderOwner {
     fn applies_to(&self, session: &AgentSession) -> bool {
@@ -136,6 +145,8 @@ struct Rpc {
     backend: String,
     ownership: process::Ownership,
     reader: Arc<ReaderOwner>,
+    steering: Mutex<()>,
+    pi_steer_dispatched: AtomicBool,
 }
 impl Drop for Rpc {fn drop(&mut self) {self.ownership.group.stop(); if let Ok(child) = self.child.get_mut() {let _ = child.kill(); let _ = child.wait();}}}
 impl Rpc {
@@ -153,7 +164,7 @@ impl Rpc {
         std::thread::spawn(move || {for line in BufReader::new(stderr).lines() {match line {Ok(line) => group.observe(&line), Err(_) => break,}}});
         let pending = Arc::new(Mutex::new(HashMap::new()));
         let reader = Arc::new(ReaderOwner {startup_run: events.as_ref().map(|(_, _, run)| run.clone()).unwrap_or_default(), ..Default::default()});
-        let rpc = Arc::new(Self {writer: Mutex::new(writer), child: Mutex::new(child), pending: pending.clone(), serial: AtomicU64::new(1), backend: backend.clone(), ownership,reader:reader.clone()});
+        let rpc = Arc::new(Self {writer: Mutex::new(writer), child: Mutex::new(child), pending: pending.clone(), serial: AtomicU64::new(1), backend: backend.clone(), ownership,reader:reader.clone(),steering:Mutex::new(()),pi_steer_dispatched:AtomicBool::new(false)});
         std::thread::spawn(move || read_protocol(stdout, pending, events, backend, reader));
         Ok(rpc)
     }
@@ -543,6 +554,100 @@ impl AgentHost {
         let session = self.session(id)?;
         chat_files::suggestions(Path::new(&session.cwd), query)
     }
+    pub fn steer(&self, id: &str, run_id: &str, message_id: &str, text: String, files: Vec<ChatFile>) -> Result<AgentSession> {
+        if !valid_id(message_id) || !valid_id(run_id) || (text.trim().is_empty() && files.is_empty()) || text.len() > 100_000 {
+            return Err("插话内容或标识无效".into());
+        }
+        let key = format!("steer-{message_id}");
+        let rpc = self.runtimes.lock().map_err(|e|e.to_string())?.get(id).cloned().ok_or("执行器尚未连接")?;
+        let _steering = rpc.steering.try_lock().map_err(|_|"上一条插话仍在等待确认")?;
+        let session = self.session(id)?;
+        let previous = session.messages.iter().find(|item| item.id == key);
+        if previous.is_none() {steer_target(&session, run_id)?;}
+        let prepared = {
+            let _probe = self.workspace_probe_gate.read().map_err(|e|e.to_string())?;
+            if self.maintenance.load(Ordering::SeqCst) {return Err("正在恢复会话，请稍后重试".into());}
+            chat_files::prepare(Path::new(&session.cwd), &text, files)?
+        };
+        if let Some(previous) = previous {
+            return if previous.text == text && previous.files == prepared.files {Ok(session)} else {Err("插话标识已被使用".into())};
+        }
+        let before = self.session(id)?;
+        let (thread, turn) = steer_target(&before, run_id)?;
+        if rpc.reader.retired.load(Ordering::SeqCst) {return Err("本轮执行器已断开".into());}
+        let anchor = before.messages.last().map(|item| item.id.as_str());
+        let sent_at = now();
+        if session.backend == "claude" {
+            let message = Message {id:key,role:"user".into(),text,at:sent_at,files:prepared.files.clone()};
+            return self.steer_claude(id, run_id, &rpc, thread, message, prepared.claude_content());
+        } else if session.backend == "pi" {
+            let status = rpc.request_with_timeout("get_state", json!({}), Duration::from_secs(2))?;
+            if !pi_can_steer(&status) {return Err("Pi 当前未在执行，或上一条插话仍在等待处理".into());}
+            // Pi can keep steering inputs past abort or idle. Mark before dispatch so Stop
+            // and the next turn both check the provider queue, including on a lost reply.
+            rpc.pi_steer_dispatched.store(true, Ordering::SeqCst);
+            steer_target(&self.session(id)?, run_id)?;
+            let reply = rpc.request_with_timeout("steer", prepared.pi_prompt(), Duration::from_secs(10))?;
+            if !reply.is_null() && reply["disposition"] != "queued" {return Err("Pi 没有将这条消息放入当前轮次的插话队列".into());}
+            let status = rpc.request_with_timeout("get_state", json!({}), Duration::from_secs(2))?;
+            if status["isStreaming"] != true {
+                return Err("Pi 已结束执行，无法确认这条消息进入原轮次".into());
+            }
+            steer_target(&self.session(id)?, run_id)?;
+        } else {
+            let reply = rpc.request_with_timeout("turn/steer",
+                json!({"threadId":thread,"expectedTurnId":turn,"input":prepared.codex_input()}), Duration::from_secs(10))?;
+            if reply["turnId"].as_str() != Some(turn) {return Err("执行器未确认这条插话属于当前轮次".into());}
+        }
+        self.update(id, |session| {
+            let message = Message {id:key,role:"user".into(),text,at:sent_at,files:prepared.files};
+            record_steer(session, run_id, turn, anchor, message);
+        })
+    }
+    fn steer_claude(&self, id: &str, run_id: &str, rpc: &Rpc, thread: &str, message: Message, content: Value) -> Result<AgentSession> {
+        let input = uuid::Uuid::new_v4().to_string();
+        let message_id = message.id.clone();
+        let (reply, received) = mpsc::channel();
+        {
+            let mut pending = rpc.reader.claude_pending.lock().map_err(|e|e.to_string())?;
+            if pending.is_some() {return Err("Claude 尚未确认上一条插话".into());}
+            *pending = Some(claude_steering::Pending {parent_run:run_id.into(),next_run:uuid::Uuid::new_v4().to_string(),
+                input:input.clone(),message,reply,expired:false});
+        }
+        let current = self.session(id)?;
+        if rpc.reader.retired.load(Ordering::SeqCst) || !current.runs.last().is_some_and(|run|
+            !run.cancel_requested && (run.id == run_id || run.source_turn_id.as_deref() == Some(input.as_str()))) {
+            rpc.reader.claude_pending.lock().map_err(|e|e.to_string())?.take();
+            return Err("原轮次已停止或切换".into());
+        }
+        let sent = rpc.write(claude_steering::user_message(Some(thread), &input, content, true));
+        let failure = match sent {
+            Err(error) => error,
+            Ok(()) => match received.recv_timeout(Duration::from_secs(20)) {
+                Ok(Ok(())) => return self.session(id),
+                Ok(Err(error)) => return Err(error),
+                Err(_) => "Claude 尚未回显这条消息，发送结果待确认".into(),
+            },
+        };
+        let mut discarded = None;
+        let snapshot = self.update(id, |session| {
+            let Ok(mut slot) = rpc.reader.claude_pending.lock() else {return;};
+            let Some(pending) = slot.as_mut().filter(|pending|pending.input == input) else {return;};
+            if session.runs.last().is_some_and(|run|run.id == pending.parent_run && run.is_active()) {
+                // The original turn may still be in a tool. Observe late replies and retire
+                // the provider if that turn ends before acknowledging this input.
+                pending.expired = true;
+            } else {
+                if session.runs.last().is_some_and(|run|run.id == pending.next_run && run.is_active()) {
+                    mark_failure(session, "Claude 未确认续发，请查看输入区草稿。".into());
+                }
+                discarded = self.retire_runtime(id, Some(&rpc.reader));
+                slot.take();
+            }
+        })?;
+        if let Some(discarded) = discarded {discarded.terminate();}
+        if snapshot.messages.iter().any(|item|item.id == message_id) {Ok(snapshot)} else {Err(failure)}
+    }
     pub fn send_with_options(self: &Arc<Self>, id: &str, run_id: String, text: String, model: Option<String>, effort: Option<String>, files: Vec<ChatFile>) -> Result<AgentSession> {
         if (text.trim().is_empty() && files.is_empty()) || text.len() > 100_000 || !valid_id(&run_id) {return Err("消息内容或执行标识无效".into());}
         let session = self.session(id)?;
@@ -561,6 +666,30 @@ impl AgentHost {
             if self.maintenance.load(Ordering::SeqCst) {return Err("正在恢复会话，请稍后重试".into());}
             chat_files::prepare(Path::new(&session.cwd), &text, files)?
         };
+        let existing_runtime = if matches!(session.backend.as_str(), "pi" | "claude") {
+            self.runtimes.lock().map_err(|e|e.to_string())?.get(id).cloned()
+        } else {None};
+        let dispatch = existing_runtime.as_ref().map(|rpc|rpc.steering.try_lock().map_err(|_|"执行器正在确认插话"))
+            .transpose()?;
+        if let Some(rpc)=&existing_runtime {
+            if rpc.reader.claude_pending.lock().map_err(|e|e.to_string())?.is_some() {
+                return Err("Claude 尚未确认上一条插话".into());
+            }
+        }
+        if let Some(rpc) = existing_runtime.as_ref().filter(|rpc|rpc.pi_steer_dispatched.load(Ordering::SeqCst)) {
+            let latest = self.session(id)?;
+            if latest.runs.last().is_some_and(|run| ["running","needs_input"].contains(&run.state.as_str())) {
+                return Err("此会话仍有执行未结束".into());
+            }
+            let clean = rpc.request_with_timeout("get_state", json!({}), Duration::from_secs(2))
+                .is_ok_and(|state|providers::pi_idle(&state));
+            if clean {
+                rpc.pi_steer_dispatched.store(false, Ordering::SeqCst);
+            } else if let Some(old) = self.retire_runtime(id, Some(&rpc.reader)) {
+                // A fresh runtime resumes the saved conversation with an empty in-memory queue.
+                old.terminate();
+            }
+        }
         let mut rejected = false;
         let snapshot = self.update(id, |session| {
             if session.runs.iter().any(|r| ["running", "needs_input"].contains(&r.state.as_str()) || r.id == run_id) {rejected = true; return;}
@@ -571,8 +700,9 @@ impl AgentHost {
             }
             session.error = None;
             session.messages.push(Message {id: format!("{run_id}-user"), role: "user".into(), text: text.clone(), at: now(), files: prepared.files.clone()});
-            session.runs.push(Run {id: run_id.clone(), state: "running".into(), started_at: now(), finished_at: None, source_turn_id: None, error: None, cancel_requested: false, context: None, phase: matches!(session.backend.as_str(), "codex" | "pi").then_some(RunPhase::Connecting), activity: Vec::new(), pi_messages: PiMessageSequence::default()});
+            session.runs.push(Run::start(run_id.clone(), now(), Some(RunPhase::Connecting)));
         })?;
+        drop(dispatch);
         if rejected {return Err("此会话仍有执行未结束，或执行标识重复".into());}
         let is_pi = session.backend == "pi";
         let host = self.clone(); let id = id.to_string();
@@ -617,9 +747,11 @@ impl AgentHost {
                     } else {
                         pi_options::apply(&rpc, model.as_deref(), effort.as_deref())?
                     };
+                    let input = if session.backend == "claude" {uuid::Uuid::new_v4().to_string()} else {run_id.clone()};
                     let submitting = host.update(&id, |s| {
                         if let Some(run) = s.runs.last_mut().filter(|r| r.id == run_id && r.state == "running" && !r.cancel_requested) {
-                            run.source_turn_id = Some(run_id.clone());
+                            run.source_turn_id = Some(input.clone());
+                            run.advance_phase(RunPhase::Submitting);
                             if let Some(model) = applied_model {
                                 if s.effective_model.as_ref() != Some(&model) {s.effective_effort = None;}
                                 s.effective_model = Some(model);
@@ -628,7 +760,10 @@ impl AgentHost {
                         }
                     })?;
                     if submitting.runs.last().is_none_or(|r| r.id != run_id || r.state != "running" || r.cancel_requested) {return Ok(());}
-                    if session.backend == "claude" {rpc.write(json!({"type":"user","message":{"role":"user","content":prepared.claude_content()},"parent_tool_use_id":null,"session_id":claude_launch.or(session.source_id)}))?;}
+                    if session.backend == "claude" {
+                        let thread=claude_launch.as_deref().or(session.source_id.as_deref());
+                        rpc.write(claude_steering::user_message(thread,&input,prepared.claude_content(),false))?;
+                    }
                     else {
                         let result = rpc.request("prompt", prepared.pi_prompt())?;
                         let no_agent_started = || host.session(&id).is_ok_and(|s| s.runs.last().is_some_and(|run| {
@@ -651,7 +786,7 @@ impl AgentHost {
                             })?;
                         }
                     }
-                    run_id.clone()
+                    input
                 };
                 let after = host.update(&id, |s| {
                     if s.backend == "codex" && s.runs.last().is_some_and(|run| run.id == run_id) {
@@ -700,7 +835,16 @@ impl AgentHost {
         let rpc = self.runtimes.lock().unwrap().get(id).cloned();
         if let Some(rpc) = &rpc {
             if session.backend != "codex" || run.source_turn_id.is_some() {
-                let _ = interrupt(rpc, &session, run.source_turn_id.as_deref());
+                if session.backend == "pi" && rpc.pi_steer_dispatched.load(Ordering::SeqCst) {
+                    if let Ok(_dispatch) = rpc.steering.try_lock() {
+                        // Pi's soft abort may continue queued inputs. Only use it once the queue is clear.
+                        if rpc.request_with_timeout("clear_queue", json!({}), Duration::from_secs(2)).is_ok() {
+                            let _ = interrupt(rpc, &session, run.source_turn_id.as_deref());
+                        }
+                    }
+                } else if session.backend != "claude" || rpc.reader.claude_pending.lock().is_ok_and(|slot|slot.is_none()) {
+                    let _ = interrupt(rpc, &session, run.source_turn_id.as_deref());
+                }
             }
         }
         // An interrupt ACK does not guarantee the provider's final event has arrived.
@@ -774,10 +918,61 @@ impl AgentHost {
         Ok(())
     }
     pub fn cancel_restore(&self){self.maintenance.store(false,Ordering::SeqCst);}
+    fn claude_event(&self, id: &str, value: &Value, reader: Option<&ReaderOwner>) {
+        let kind = value["type"].as_str().unwrap_or("");
+        let replay = kind == "user" && value["isReplay"] == true;
+        let attributed = claude_steering::attributable(value);
+        let relevant = providers::relevant("claude", value);
+        if !replay && !attributed && !relevant {return;}
+        // Frames that confirm input may insert a user message or start a turn. Publish a full snapshot.
+        let stream = kind == "stream_event" && !attributed;
+        let mut receipt = None;
+        let mut discarded = None;
+        let saved = self.update_stream(id, stream, |session| {
+            if reader.is_some_and(|owner|!owner.applies_to(session)) {return;}
+            if kind == "control_request" {providers::apply_event(session,value);return;}
+            if !claude_steering::root(session,value) {return;}
+            let mut pending = reader.and_then(|owner|owner.claude_pending.lock().ok());
+            if let Some(slot) = &mut pending {
+                if slot.as_ref().is_some_and(|input|claude_steering::accepts(input,value)) {
+                    let input = slot.take().unwrap();
+                    let result = if claude_steering::can_record(session,&input) {
+                        claude_steering::record(session,&input);
+                        Ok(())
+                    } else {Err("原轮次已停止或切换".into())};
+                    receipt = Some((input.reply,result));
+                }
+            }
+            if let Some(run) = session.runs.last_mut() {
+                if attributed && run.source_turn_id.is_some() && !claude_steering::matches_run(run,value) {return;}
+                if run.is_active() && !run.cancel_requested && (replay && run.source_turn_id.as_deref()
+                    .is_some_and(|input|claude_steering::echoed(value,input)) || matches!(kind,"assistant" | "stream_event")) {
+                    run.advance_phase(RunPhase::Executing);
+                }
+            }
+            if relevant {providers::apply_event(session, value);}
+            if kind != "result" {return;}
+            let (Some(owner),Some(slot)) = (reader,&mut pending) else {return;};
+            let Some(input) = slot.as_ref().filter(|input|session.runs.last()
+                .is_some_and(|run|run.id == input.parent_run && !run.is_active())) else {return;};
+            if !input.expired && claude_steering::can_record(session,input) {
+                claude_steering::reserve_follow_up(session,input);
+            } else {
+                // A dispatched input can still be waiting in Claude's process. Never allow
+                // that process to reuse it after a cancelled, failed, or unconfirmed handoff.
+                discarded = self.retire_runtime(id,Some(owner));
+                let input = slot.take().unwrap();
+                receipt = Some((input.reply,Err("Claude 未确认这条插话".into())));
+            }
+        });
+        if let Some(discarded)=discarded {discarded.terminate();}
+        if let Some((reply,result))=receipt {let _=reply.send(saved.map(|_|()).and(result));}
+    }
     fn event(&self, id: &str, value: &Value, reader: Option<&ReaderOwner>) {
         if reader.is_some_and(|r| r.retired.load(Ordering::SeqCst)) {return;}
         let applies = |session: &AgentSession| reader.is_none_or(|r| r.applies_to(session));
         let backend = self.sessions.lock().ok().and_then(|sessions| sessions.get(id).map(|s| s.backend.clone()));
+        if backend.as_deref() == Some("claude") {self.claude_event(id,value,reader);return;}
         if let Some(backend) = backend.filter(|backend| backend != "codex") {
             if providers::relevant(&backend, value) {
                 let stream = value["type"] == "stream_event" || value["type"] == "tool_execution_update"
@@ -816,6 +1011,30 @@ impl AgentHost {
         }
     }
 }
+
+fn steer_target<'a>(session: &'a AgentSession, run_id: &str) -> Result<(&'a str, &'a str)> {
+    if !matches!(session.backend.as_str(), "codex" | "pi" | "claude") {return Err("当前执行器暂不支持插话".into());}
+    let active = session.runs.last().filter(|run| run.id == run_id && run.state == "running" && !run.cancel_requested
+        && (session.backend == "codex" || run.phase >= Some(RunPhase::Executing)));
+    match (session.source_id.as_deref(), active.and_then(|run|run.source_turn_id.as_deref())) {
+        (Some(thread), Some(turn)) if session.requests.is_empty() => Ok((thread,turn)),
+        _ => Err("原轮次已结束、尚未开始或正在等待你的回答".into()),
+    }
+}
+
+fn pi_can_steer(status: &Value) -> bool {
+    status["isStreaming"] == true && status["isCompacting"] == false && status["pendingMessageCount"].as_u64() == Some(0)
+}
+
+fn record_steer(session: &mut AgentSession, run_id: &str, turn: &str, anchor: Option<&str>, message: Message) {
+    if !session.runs.iter().any(|run| run.id == run_id && run.source_turn_id.as_deref() == Some(turn))
+        || session.messages.iter().any(|item| item.id == message.id) {return;}
+    let opener = format!("{run_id}-user");
+    let index = session.messages.iter().position(|item| Some(item.id.as_str()) == anchor)
+        .or_else(||session.messages.iter().position(|item|item.id == opener))
+        .map_or(session.messages.len(), |index| index + 1);
+    session.messages.insert(index,message);
+}
 fn mark_failure(session: &mut AgentSession, error: String) {
     let Some(run) = session.runs.last_mut().filter(|run| ["running", "needs_input"].contains(&run.state.as_str())) else {return;};
     run.state = if run.cancel_requested {"cancelled"} else {"failed"}.into();
@@ -834,6 +1053,9 @@ fn read_protocol(stdout: std::process::ChildStdout, pending: Arc<Mutex<HashMap<u
         }
     }
     pending.lock().unwrap().clear();
+    if let Some(input) = reader.claude_pending.lock().unwrap().take() {
+        let _=input.reply.send(Err("Claude 已断开，未确认这条插话".into()));
+    }
     if reader.retired.load(Ordering::SeqCst) {return;}
     if let Some((host, id, _)) = events {
         if let Some(host) = host.upgrade() {
@@ -850,7 +1072,7 @@ fn read_protocol(stdout: std::process::ChildStdout, pending: Arc<Mutex<HashMap<u
     }
 }
 fn interrupt(rpc: &Rpc, session: &AgentSession, turn: Option<&str>) -> Result<()> {
-    let (method, params) = match session.backend.as_str() {"codex" => ("turn/interrupt", json!({"threadId":session.source_id,"turnId":turn})), "claude" => ("interrupt", json!({})), "pi" => ("abort", json!({})), _ => return Err("执行器类型无效".into())};
+    let (method, params) = match session.backend.as_str() {"codex" => ("turn/interrupt", json!({"threadId":session.source_id,"turnId":turn})), "claude" => ("interrupt", json!({"cancel_queued":true})), "pi" => ("abort", json!({})), _ => return Err("执行器类型无效".into())};
     rpc.request(method, params).map(|_| ())
 }
 fn codex_run<'a, 'b>(s: &'a mut AgentSession, p: &'b Value) -> Option<(&'a mut Run, Option<&'b str>)> {
@@ -991,7 +1213,116 @@ mod tests {
         snapshot["spaces"][0]["nodes"]=json!([{"id":"node"}]);snapshot["sessions"][0]["nodeId"]=json!("node");host.reconcile_nodes(&snapshot).unwrap();assert_eq!(host.session("s").unwrap().node_id.as_deref(),Some("node"));
         host.shutdown();drop(host);assert_eq!(AgentHost::open(root,Arc::new(|_|{})).unwrap().session("s").unwrap().node_id.as_deref(),Some("node"));
     }
-    fn record() -> AgentSession {AgentSession {id: "s".into(), workspace_id: "w".into(), node_id: None, backend: "codex".into(), title: "test".into(), cwd: String::new(), source_id: Some("thread".into()), created_at: 0, revision: 1, messages: vec![], requests: vec![], error: None, effective_model: None, effective_effort: None, runs: vec![Run {id: "run".into(), state: "running".into(), started_at: 0, finished_at: None, source_turn_id: Some("turn".into()), error: None, cancel_requested: false, context: None, phase: Some(RunPhase::Responding), activity: Vec::new(), pi_messages: PiMessageSequence::default()}]}}
+    fn record() -> AgentSession {
+        let mut run = Run::start("run".into(),0,Some(RunPhase::Responding));
+        run.source_turn_id = Some("turn".into());
+        AgentSession {id:"s".into(),workspace_id:"w".into(),node_id:None,backend:"codex".into(),title:"test".into(),
+            cwd:String::new(),source_id:Some("thread".into()),created_at:0,revision:1,messages:vec![],requests:vec![],
+            error:None,effective_model:None,effective_effort:None,runs:vec![run]}
+    }
+    #[test]
+    fn steer_targets_only_the_requested_active_turn() {
+        let mut session = record();
+        assert_eq!(steer_target(&session,"run").unwrap(),("thread","turn"));
+        assert!(steer_target(&session,"another-run").is_err());
+        session.runs[0].cancel_requested = true;
+        assert!(steer_target(&session,"run").is_err());
+        session.runs[0].cancel_requested = false;
+        session.runs[0].state = "needs_input".into();
+        assert!(steer_target(&session,"run").is_err());
+        session.runs[0].state = "running".into();
+        session.backend = "unknown".into();
+        assert!(steer_target(&session,"run").is_err());
+        session.backend = "claude".into();
+        assert_eq!(steer_target(&session,"run").unwrap(),("thread","turn"));
+        session.runs[0].phase = Some(RunPhase::Submitting);
+        assert!(steer_target(&session,"run").is_err());
+        session.backend = "pi".into();
+        session.runs[0].phase = Some(RunPhase::Executing);
+        assert_eq!(steer_target(&session,"run").unwrap(),("thread","turn"));
+        session.runs[0].phase = Some(RunPhase::Submitting);
+        assert!(steer_target(&session,"run").is_err());
+    }
+    #[test]
+    fn pi_steering_requires_a_live_stream_and_an_empty_input_queue() {
+        let live = json!({"isStreaming":true,"isCompacting":false,"pendingMessageCount":0});
+        assert!(pi_can_steer(&live));
+        for (field, value) in [("isStreaming",json!(false)),("isCompacting",json!(true)),("pendingMessageCount",json!(1)),
+            ("pendingMessageCount",Value::Null)] {
+            let mut state = live.clone();
+            state[field] = value;
+            assert!(!pi_can_steer(&state));
+        }
+    }
+    fn claude_steer_fixture() -> (Arc<AgentHost>, ReaderOwner, mpsc::Receiver<Result<()>>) {
+        let root = std::env::temp_dir().join(format!("claude-steer-{}",uuid::Uuid::new_v4()));
+        let host = AgentHost::open(root, Arc::new(|_|{})).unwrap();
+        let mut session = record();
+        session.backend = "claude".into();
+        session.messages.push(Message {id:"run-user".into(),role:"user".into(),text:"first prompt".into(),at:0,files:vec![]});
+        host.sessions.lock().unwrap().insert("s".into(), session);
+        let (reply,recv)=mpsc::channel();
+        let pending=claude_steering::Pending {parent_run:"run".into(),next_run:"next".into(),input:"second".into(),
+            message:Message {id:"steer-message".into(),role:"user".into(),text:"steer".into(),at:1,files:vec![]},
+            reply,expired:false};
+        let owner=ReaderOwner {attached:AtomicBool::new(true),claude_pending:Mutex::new(Some(pending)),..Default::default()};
+        (host,owner,recv)
+    }
+    #[test]
+    fn claude_records_the_merged_input_before_unattributed_output() {
+        let (host,reader,receipt)=claude_steer_fixture();
+        let frame=|value|host.event("s",&value,Some(&reader));
+        frame(json!({"type":"assistant","session_id":"thread","user_message_uuid":"turn","message":{"content":[{"type":"text","text":"before"}]}}));
+        frame(json!({"type":"user","session_id":"another","isReplay":true,"uuid":"second"}));
+        assert!(receipt.try_recv().is_err());
+        frame(json!({"type":"user","session_id":"thread","uuid":"second"}));
+        assert!(receipt.try_recv().is_err());
+        frame(json!({"type":"user","session_id":"thread","isReplay":true,"uuid":"second"}));
+        assert_eq!(receipt.try_recv(),Ok(Ok(())));
+        frame(json!({"type":"stream_event","session_id":"thread","event":{"delta":{"type":"text_delta","text":"after"}}}));
+        frame(json!({"type":"result","subtype":"success","result":"after","user_message_uuids":["turn","second"]}));
+        let saved=host.session("s").unwrap();
+        assert_eq!(saved.runs.len(),1);
+        assert_eq!(saved.runs[0].state,"succeeded");
+        assert_eq!(saved.messages.iter().map(|message|message.text.as_str()).collect::<Vec<_>>(),
+            ["first prompt","before","steer","after"]);
+    }
+    #[test]
+    fn claude_follows_an_ended_turn_and_drops_its_late_result() {
+        let (host,reader,receipt)=claude_steer_fixture();
+        let frame=|value|host.event("s",&value,Some(&reader));
+        frame(json!({"type":"result","subtype":"success","result":"first reply","user_message_uuid":"turn","queued_turn_count":1}));
+        let waiting=host.session("s").unwrap();
+        assert_eq!(waiting.runs[0].state,"succeeded");
+        assert_eq!(waiting.runs[1].phase,Some(RunPhase::Submitting));
+        assert!(receipt.try_recv().is_err());
+        frame(json!({"type":"result","subtype":"success","result":"stale","user_message_uuid":"turn"}));
+        assert_eq!(host.session("s").unwrap().runs[1].state,"running");
+        frame(json!({"type":"stream_event","user_message_uuid":"second","event":{"delta":{"type":"text_delta","text":"second reply"}}}));
+        assert_eq!(receipt.try_recv(),Ok(Ok(())));
+        frame(json!({"type":"result","subtype":"success","result":"second reply","user_message_uuid":"second"}));
+        let saved=host.session("s").unwrap();
+        assert_eq!(saved.runs.iter().map(|run|run.state.as_str()).collect::<Vec<_>>(),["succeeded","succeeded"]);
+        assert_eq!(saved.messages.iter().map(|message|message.text.as_str()).collect::<Vec<_>>(),
+            ["first prompt","first reply","steer","second reply"]);
+    }
+    #[test]
+    fn late_steer_receipt_keeps_original_turn_order_and_is_idempotent() {
+        let mut session = record();
+        let message = |id:&str, role:&str| Message{id:id.into(),role:role.into(),text:id.into(),at:0,files:Vec::new()};
+        session.messages = vec![message("run-user","user"),message("assistant","assistant"),message("next-user","user")];
+        session.runs[0].state = "succeeded".into();
+        let mut next = session.runs[0].clone();
+        next.id = "next".into();
+        next.source_turn_id = Some("next-turn".into());
+        next.state = "running".into();
+        session.runs.push(next);
+        record_steer(&mut session,"run","turn",Some("assistant"),message("steer-1","user"));
+        record_steer(&mut session,"run","turn",Some("assistant"),message("steer-1","user"));
+        record_steer(&mut session,"run","next-turn",Some("assistant"),message("steer-2","user"));
+        assert_eq!(session.messages.iter().map(|item|item.id.as_str()).collect::<Vec<_>>(),["run-user","assistant","steer-1","next-user"]);
+        assert_eq!(session.runs.len(),2);
+    }
     #[test]
     fn streams_without_duplicate_final_messages_and_never_maps_failure_to_success() {
         let mut s = record();
@@ -1240,7 +1571,7 @@ mod tests {
         let mut command = std::process::Command::new(std::env::current_exe().unwrap()); command.arg("--help").stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
         #[cfg(windows)] {use std::os::windows::process::CommandExt; command.creation_flags(0x08000000);}
         let mut child = command.spawn().unwrap(); let writer = child.stdin.take().unwrap(); child.wait().unwrap();
-        host.runtimes.lock().unwrap().insert("s".into(), Arc::new(Rpc {writer: Mutex::new(writer), child: Mutex::new(child), pending: Arc::new(Mutex::new(HashMap::new())), serial: AtomicU64::new(1), backend: "codex".into(), ownership: process::Ownership::empty(), reader: Arc::new(ReaderOwner::default())}));
+        host.runtimes.lock().unwrap().insert("s".into(), Arc::new(Rpc {writer: Mutex::new(writer), child: Mutex::new(child), pending: Arc::new(Mutex::new(HashMap::new())), serial: AtomicU64::new(1), backend: "codex".into(), ownership: process::Ownership::empty(), reader: Arc::new(ReaderOwner::default()), steering: Mutex::new(()), pi_steer_dispatched: AtomicBool::new(false)}));
         assert_eq!(host.stop("s").unwrap().runs[0].state, "cancelled"); assert!(host.runtimes.lock().unwrap().is_empty()); assert_eq!(host.stop("s").unwrap().runs[0].state, "cancelled");
     }
 }

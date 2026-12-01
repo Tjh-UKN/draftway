@@ -1,20 +1,29 @@
 import {memo,useCallback,useEffect,useLayoutEffect,useMemo,useRef,useState,useSyncExternalStore,type ReactNode} from 'react';
-import {ArrowDown,ChevronDown,ChevronUp,FileText,Paperclip,Quote,Search,X} from 'lucide-react';
+import {ArrowDown,ChevronDown,ChevronRight,ChevronUp,FileText,Paperclip,Quote,Search,X} from 'lucide-react';
 import {observeElementRect,useVirtualizer,type Rect,type Virtualizer} from '@tanstack/react-virtual';
 import MarkdownView from '../MarkdownView';
 import type {AgentSession,Message,Run} from './core';
-import {activityByMessage,type SessionTranscripts} from './session-transcript';
+import {activityByMessage,transcriptPrompts,type SessionTranscripts} from './session-transcript';
 import {TranscriptActivities} from './RunActivity';
 import CopyButton from '../CopyButton';
 import {createTranscriptSearch,matchingTextRange,transcriptSearchPattern,type TranscriptMatch} from './session-search';
 import './session-transcript.css';
 
 const messageClock = new Intl.DateTimeFormat('zh-CN', {hour:'2-digit',minute:'2-digit',hour12:false});
-const MessageRow=memo(function MessageRow({message,provider,demo,sending,searchCurrent,expanded,toggleExpanded,onOpenLink,onOpenLocalPath}:{
+const foldedKey=(id:string)=>`draftway-folded-replies:${id}`;
+function loadFolded(id:string):Set<string>{
+  try {
+    const value:unknown=JSON.parse(localStorage.getItem(foldedKey(id))??'[]');
+    return new Set(Array.isArray(value)?value.filter((item):item is string=>typeof item==='string'):[]);
+  } catch {return new Set();}
+}
+const MessageRow=memo(function MessageRow({message,provider,demo,sending,searchCurrent,expanded,toggleExpanded,turnFolded,toggleTurn,onOpenLink,onOpenLocalPath}:{
   message:Message;provider:string;demo:boolean;sending:boolean;searchCurrent:boolean;expanded:boolean;toggleExpanded:(id:string)=>void;
+  turnFolded?:boolean;toggleTurn:(id:string)=>void;
   onOpenLink?: (url:string)=>void;onOpenLocalPath?:(path:string)=>void;
 }){
   const user = message.role === 'user';
+  const steered = user && message.id.startsWith('steer-');
   const body = useRef<HTMLDivElement>(null);
   const [overflow, setOverflow] = useState(false);
   useLayoutEffect(() => {
@@ -46,8 +55,15 @@ const MessageRow=memo(function MessageRow({message,provider,demo,sending,searchC
         <span className="message-file-name">{file.name}</span>
       </li>;
     })}</ul>}
-    <div className={`message-meta${sending?' message-sending':''}`}>
+    <div className={`message-meta${sending?' message-sending':steered?' message-steered':''}`}>
+      {turnFolded!==undefined&&<button type="button" className="message-turn-toggle" aria-expanded={!turnFolded}
+        title={turnFolded?'展开本轮回复':'折叠本轮回复'} aria-label={turnFolded?'展开本轮回复':'折叠本轮回复'}
+        onClick={()=>toggleTurn(message.id)}>
+        {turnFolded?<ChevronRight size={14}/>:<ChevronDown size={14}/>}
+        {turnFolded&&'展开回复'}
+      </button>}
       {!!message.text&&<CopyButton text={message.text} label={user?'复制消息':'复制回复'}/>}
+      {steered&&<span>插话</span>}
       {demo&&!user&&<span>模拟回复</span>}
       {sending?<span role="status">正在发送…</span>:time&&<time dateTime={date.toISOString()} title={date.toLocaleString('zh-CN')}>{time}</time>}
     </div>
@@ -63,11 +79,27 @@ export const SessionTranscript=memo(function SessionTranscript({session,store,pr
   const messages=streamed?.messages??session.messages;
   const progress=streamed?.activity;
   const activities=useMemo(()=>activityByMessage(activityRuns,progress),[activityRuns,progress]);
+  const prompts=useMemo(()=>transcriptPrompts(messages),[messages]);
   const userId=messages.reduce<string|undefined>((id,message)=>message.role==='user'?message.id:id,undefined);
   const previousUser=useRef(userId);
   const scroller=useRef<HTMLDivElement>(null),follow=useRef(true),offset=useRef(0),wasVisible=useRef(false);
   const [detached,setDetached]=useState(false);
   const [expanded,setExpanded]=useState<Set<string>>(()=>new Set());
+  const [folded,setFolded]=useState(()=>loadFolded(session.id));
+  const toggleTurn=useCallback((id:string)=>{
+    follow.current=false;
+    setFolded(current=>{
+      const next=new Set(current);
+      if(next.has(id))next.delete(id);else next.add(id);
+      return next;
+    });
+  },[]);
+  useEffect(()=>{
+    try{
+      if(folded.size)localStorage.setItem(foldedKey(session.id),JSON.stringify([...folded]));
+      else localStorage.removeItem(foldedKey(session.id));
+    }catch{/* The fold still applies in this pane. */}
+  },[session.id,folded]);
   const toggleExpanded=useCallback((id:string)=>setExpanded(current=>{
     const next=new Set(current);
     if(next.has(id))next.delete(id);else next.add(id);
@@ -76,7 +108,7 @@ export const SessionTranscript=memo(function SessionTranscript({session,store,pr
   const selectionHost=useRef<HTMLDivElement>(null);
   const [quote,setQuote]=useState<{text:string;x:number;y:number}>();
   const promptMarkers=useMemo(()=>{
-    const prompts=messages.flatMap((message,index)=>message.role==='user'? [{message,index}]:[]);
+    const prompts=messages.filter(message=>message.role==='user');
     const step=Math.ceil(prompts.length/32);
     return prompts.length<5?[]:prompts.filter((_,index)=>index%step===0||index===prompts.length-1);
   },[messages]);
@@ -92,18 +124,25 @@ export const SessionTranscript=memo(function SessionTranscript({session,store,pr
   const matches=useMemo(()=>search(messages),[search,messages]);
   const matchIndex=Math.max(0,selected?matches.findIndex(match=>match.messageId===selected.messageId&&match.offset===selected.offset):0);
   const match=matches[matchIndex];
-  const matchId=match?.messageId, matchRow=match?.row, matchOffset=match?.offset;
-  const matchMessage=matchRow===undefined?undefined:messages[matchRow];
+  const matchId=match?.messageId, matchOffset=match?.offset;
+  const searchPrompt=matchId?prompts.byMessage.get(matchId):undefined;
+  const visibleMessages=useMemo(()=>!folded.size?messages:messages.filter(message=>{
+    const prompt=prompts.byMessage.get(message.id);
+    return !prompt||message.id===prompt||!folded.has(prompt)||searchPrompt===prompt;
+  }),[messages,folded,prompts,searchPrompt]);
+  const rowById=useMemo(()=>new Map(visibleMessages.map((message,index)=>[message.id,index])),[visibleMessages]);
+  const matchRow=matchId?rowById.get(matchId):undefined;
+  const matchMessage=matchRow===undefined?undefined:visibleMessages[matchRow];
   const matchOccurrence=match?.occurrence;
   const windowed=messages.length>40;
-  const latest=useRef(messages);latest.current=messages;
+  const latest=useRef(visibleMessages);latest.current=visibleMessages;
   const sizes=useRef(new Map<string,number>());
-  const key=useCallback((index:number)=>latest.current[index]?.id||'transcript-footer',[]);
+  const key=useCallback((index:number)=>visibleMessages[index]?.id||'transcript-footer',[visibleMessages]);
   const estimate=useCallback((index:number)=>Math.min(1200,Math.max(100,Math.ceil((latest.current[index]?.text.length||100)/75)*24+75)),[]);
   // display:none must not replace retained row measurements with zero-sized estimates.
   const observe=useCallback((instance:Virtualizer<HTMLDivElement,HTMLDivElement>,callback:(rect:Rect)=>void)=>observeElementRect(instance,rect=>{if(rect.width&&rect.height)callback(rect);}),[]);
   const measure=useCallback((element:HTMLDivElement)=>{const index=Number(element.dataset.index),id=key(index),height=element.getBoundingClientRect().height;if(height)sizes.current.set(id,height);return height||sizes.current.get(id)||estimate(index);},[key,estimate]);
-  const virtualizer=useVirtualizer<HTMLDivElement,HTMLDivElement>({count:windowed?messages.length+1:0,getScrollElement:()=>scroller.current,getItemKey:key,estimateSize:estimate,overscan:5,enabled:windowed,initialOffset:()=>offset.current,anchorTo:'end',followOnAppend:false,scrollEndThreshold:-1,observeElementRect:observe,measureElement:measure});
+  const virtualizer=useVirtualizer<HTMLDivElement,HTMLDivElement>({count:windowed?visibleMessages.length+1:0,getScrollElement:()=>scroller.current,getItemKey:key,estimateSize:estimate,overscan:5,enabled:windowed,initialOffset:()=>offset.current,anchorTo:'end',followOnAppend:false,scrollEndThreshold:-1,observeElementRect:observe,measureElement:measure});
   virtualizer.shouldAdjustScrollPositionOnItemSizeChange=(item,_delta,instance)=>follow.current||item.end<=(instance.scrollOffset||0);
   const total=virtualizer.getTotalSize();
   const virtualItems=virtualizer.getVirtualItems();
@@ -119,7 +158,7 @@ export const SessionTranscript=memo(function SessionTranscript({session,store,pr
     if(userId!==previousUser.current){if(!matchId){follow.current=true;setDetached(false);}previousUser.current=userId;}
     if(visible){if(follow.current)toEnd();else if(!wasVisible.current){if(windowed)virtualizer.scrollToOffset(offset.current);else if(scroller.current)scroller.current.scrollTop=offset.current;}}
     wasVisible.current=visible;
-  },[visible,messages,activities,total,children,toEnd,virtualizer,windowed,userId,matchId]);
+  },[visible,visibleMessages,activities,total,children,toEnd,virtualizer,windowed,userId,matchId]);
 
   const closeSearch=useCallback(()=>{
     setSearchOpen(false);
@@ -221,17 +260,22 @@ export const SessionTranscript=memo(function SessionTranscript({session,store,pr
     if(top>offset.current&&distance<16&&!matchId)follow.current=true;
     offset.current=top;setDetached(!follow.current&&distance>24);
   }
-  function jumpToPrompt(index:number,id:string){
+  function jumpToPrompt(id:string){
     follow.current=false;
-    if(windowed)virtualizer.scrollToIndex(index,{align:'start',behavior:'auto'});
+    const index=rowById.get(id);
+    if(windowed&&index!==undefined)virtualizer.scrollToIndex(index,{align:'start',behavior:'auto'});
     else scroller.current?.querySelector(`[data-message-id="${CSS.escape(id)}"]`)?.scrollIntoView({block:'start'});
   }
   const row=(message:Message)=>{
     const entries=activities.get(message.id);
+    const isPrompt=message.role==='user';
+    const collapsed=isPrompt&&folded.has(message.id)&&searchPrompt!==message.id;
     return <>
       <MessageRow message={message} provider={provider} demo={demo} sending={message.id===sendingMessageId} searchCurrent={message.id===matchId}
-        expanded={expanded.has(message.id)} toggleExpanded={toggleExpanded} onOpenLink={onOpenLink} onOpenLocalPath={onOpenLocalPath}/>
-      {entries && <TranscriptActivities entries={entries}/>}
+        expanded={expanded.has(message.id)} toggleExpanded={toggleExpanded}
+        turnFolded={isPrompt&&searchPrompt!==message.id&&(prompts.withReplies.has(message.id)||entries)?collapsed:undefined}
+        toggleTurn={toggleTurn} onOpenLink={onOpenLink} onOpenLocalPath={onOpenLocalPath}/>
+      {!collapsed && entries && <TranscriptActivities entries={entries}/>}
     </>;
   };
   return <div className="transcript-host" ref={selectionHost}>{searchVisible&&<div role="search" aria-label="查找会话内容" className="transcript-search">
@@ -245,12 +289,12 @@ export const SessionTranscript=memo(function SessionTranscript({session,store,pr
   </div>}<div className={`transcript ${windowed?'windowed-transcript':''}`} ref={scroller} role="log" aria-label="会话记录" aria-live="off" aria-keyshortcuts="Control+F Meta+F" tabIndex={0} onScroll={readScroll}
     onWheel={event=>{if(event.deltaY<0)follow.current=false;}} onTouchStart={()=>{follow.current=false;}}
     onKeyDown={event=>{if(['PageUp','Home','ArrowUp'].includes(event.key))follow.current=false;}}>
-    {windowed?<div className="transcript-sizer" style={{height:total}}>{virtualItems.map(item=><div key={item.key} ref={virtualizer.measureElement} data-index={item.index} className="transcript-row" style={{transform:`translateY(${item.start}px)`}}>{item.index<messages.length?row(messages[item.index]):children}</div>)}</div>:
-      <>{messages.map(message=><div className="transcript-flow-row" key={message.id}>{row(message)}</div>)}{children}</>}
+    {windowed?<div className="transcript-sizer" style={{height:total}}>{virtualItems.map(item=><div key={item.key} ref={virtualizer.measureElement} data-index={item.index} className="transcript-row" style={{transform:`translateY(${item.start}px)`}}>{item.index<visibleMessages.length?row(visibleMessages[item.index]):children}</div>)}</div>:
+      <>{visibleMessages.map(message=><div className="transcript-flow-row" key={message.id}>{row(message)}</div>)}{children}</>}
   </div>
-  {!!promptMarkers.length&&<nav className="transcript-prompt-rail" aria-label="跳转到历史消息">{promptMarkers.map(({message,index})=>{
+  {!!promptMarkers.length&&<nav className="transcript-prompt-rail" aria-label="跳转到历史消息">{promptMarkers.map(message=>{
     const preview=(message.text.trim()||message.files?.map(file=>file.name).join('、')||'消息').slice(0,120);
-    return <button type="button" key={message.id} title={preview} aria-label={`跳到：${preview}`} onClick={()=>jumpToPrompt(index,message.id)}><i/></button>;
+    return <button type="button" key={message.id} title={preview} aria-label={`跳到：${preview}`} onClick={()=>jumpToPrompt(message.id)}><i/></button>;
   })}</nav>}
   {quote&&onQuote&&<button type="button" className="transcript-quote" style={{right:`max(6px, calc(100% - ${quote.x}px))`,top:quote.y}}
     onPointerDown={event=>event.preventDefault()} onClick={()=>{onQuote(quote.text);window.getSelection()?.removeAllRanges();setQuote(undefined);}}><Quote size={13}/>添加到对话</button>}

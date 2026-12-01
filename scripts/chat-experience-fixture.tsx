@@ -3,6 +3,7 @@ import {createRoot} from 'react-dom/client';
 import {AgentComposerOptions} from '../src/next/AgentComposerOptions';
 import {SessionComposer} from '../src/next/SessionComposer';
 import {SessionRequest} from '../src/next/SessionRequest';
+import {changeQueuedMessage} from '../src/next/chat-queue';
 import {createSession, initialWorkbench, type AgentRequest} from '../src/next/core';
 
 const state = createSession(initialWorkbench(),'design',null,'qa-native-controls',1);
@@ -30,14 +31,20 @@ function Fixture(){
   const [effort,setEffort]=useState<string>();
   const [answer,setAnswer]=useState('');
   const [attempt,setAttempt]=useState(0);
+  const [steered,setSteered]=useState('');
   return <div className="session-view">
     <SessionComposer session={current.sessions[0]} change={change} active busy stopping={false} disabled={false} canSend onSend={()=>false}
-      onStop={()=>{}} queueEnabled request={!answer&&<SessionRequest request={request} onRespond={async value=>{
+      onStop={()=>{}} onSteer={async(text,_files,queued)=>{
+        if(text==='插话会失败')throw Error('模拟轮次已结束');
+        setSteered(text);
+        if(queued)change(current=>changeQueuedMessage(current,'qa-native-controls',queued.id));
+      }} queueEnabled request={!answer&&<SessionRequest request={request} onRespond={async value=>{
         setAttempt(attempt+1);
         if(!attempt)throw Error('验证重试');
         setAnswer(JSON.stringify(value));
       }}/>} options={<AgentComposerOptions provider="Codex" options={{models,model:'qa-0',effort:'low'}}
         model={model} effort={effort} disabled={false} onRetry={()=>{}} onSelect={(nextModel,nextEffort)=>{setModel(nextModel);setEffort(nextEffort);}}/>}/>
     <output aria-label="测试回答">{answer}</output>
+    <output aria-label="插话回执">{steered}</output>
   </div>;
 }

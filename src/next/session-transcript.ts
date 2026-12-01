@@ -11,6 +11,20 @@ export interface TranscriptActivity {
   waiting: boolean;
 }
 
+export function transcriptPrompts(messages: readonly Message[]) {
+  const byMessage = new Map<string, string>();
+  const withReplies = new Set<string>();
+  let prompt: string | undefined;
+  for (const message of messages) {
+    if (message.role === 'user') prompt = message.id;
+    if (prompt) {
+      byMessage.set(message.id, prompt);
+      if (message.role === 'assistant') withReplies.add(prompt);
+    }
+  }
+  return {byMessage, withReplies};
+}
+
 export function activityByMessage(runs?: readonly Run[], progress?: ActivityFrame): Map<string, TranscriptActivity[]> {
   const groups = new Map<string, TranscriptActivity[]>();
   for (const run of runs ?? []) {

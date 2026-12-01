@@ -1,5 +1,5 @@
 import {describe,expect,it} from 'vitest';
-import {initialWorkbench,placeArtifact,createSession,startDemoRun,advanceDemoRuns} from './next/core';
+import {initialWorkbench,createSession,startDemoRun,advanceDemoRuns} from './next/core';
 import {knowledgeCandidates,knowledgeNote,knowledgeSourceKey,refreshKnowledgeNote} from './knowledge';
 
 describe('personal knowledge collection',()=>{
@@ -8,7 +8,7 @@ describe('personal knowledge collection',()=>{
     state=advanceDemoRuns(startDemoRun(state,'s','ordinary conversation','succeeded','r',1),10000);
     const before=knowledgeCandidates(state);
     expect(before.some(item=>item.source.category==='artifact')).toBe(false);
-    state=placeArtifact(state,'r-artifact',10001);
+    state=advanceDemoRuns(startDemoRun(state,'s','explicit artifact','succeeded','kept',10001,'artifact'),17500);
     state.spaces[0].nodes.push({id:'doc',parentId:'think',side:1,kind:'document',title:'Design',body:'Original document',progress:0,due:''});
     const candidates=knowledgeCandidates(state);
     expect(candidates.filter(item=>item.source.category==='artifact')).toHaveLength(1);

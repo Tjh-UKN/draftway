@@ -52,6 +52,9 @@ export function mergeNativeSession(state: WorkbenchState, native: NativeSession,
   const linked=old?old.nodeId:native.nodeId;
   const nodeId=space.nodes.some(n=>n.id===linked)?linked:null;
   const nativeRunIds = new Set(native.runs.map(run => run.id));
+  const steeredIds = old?.queuedMessages?.length
+    ? new Set(native.messages.filter(message=>message.id.startsWith('steer-')).map(message=>message.id.slice(6)))
+    : undefined;
   const sending = state.runs.find(run => run.sessionId === native.id && run.state === 'running' && run.pendingText !== undefined && !nativeRunIds.has(run.id));
   const messages = sending?.pendingText !== undefined && !native.messages.some(message => message.id === `${sending.id}-user`)
     ? [...native.messages,{id:`${sending.id}-user`,role:'user' as const,text:sending.pendingText,at:sending.startedAt,
@@ -59,7 +62,7 @@ export function mergeNativeSession(state: WorkbenchState, native: NativeSession,
   const session: AgentSession = {...old, id: native.id, workspaceId: native.workspaceId, nodeId, agentId: native.backend, integrationId: native.backend, title: native.title, messages: reuseMessages(old?.messages||[],messages), draft: old?.draft || '', createdAt: native.createdAt, unread: !visible && (!!changed.length || !!old?.unread), cwd: native.cwd, sourceId: native.sourceId, nativeRevision: native.revision, requests: native.requests, connectionError: native.error || undefined};
   session.effectiveModel = native.effectiveModel ?? undefined;
   session.effectiveEffort = native.effectiveEffort ?? undefined;
-  session.queuedMessages = old?.queuedMessages?.filter(item => !nativeRunIds.has(item.id));
+  session.queuedMessages = old?.queuedMessages?.filter(item => !nativeRunIds.has(item.id) && !steeredIds?.has(item.id));
   const latest = native.runs.at(-1);
   if (latest && ['failed','cancelled','interrupted'].includes(latest.state) &&
       state.runs.find(run => run.id === latest.id)?.state !== latest.state) session.queuePaused = true;
@@ -74,16 +77,10 @@ export function mergeNativeSession(state: WorkbenchState, native: NativeSession,
     return update ?? run;
   });
   runs.push(...updates.values());
-  const notices = [...state.notices]; const artifacts = [...state.artifacts];
+  const notices = [...state.notices];
   for (const run of changed) {
     const id = `native-${run.id}-${run.state}`;
     if (notify && !visible && !notices.some(notice => notice.id === id)) notices.push({id, runId: run.id, workspaceId: native.workspaceId, sessionId: native.id, title: run.state === 'succeeded' ? '执行完成' : run.state === 'needs_input' ? '需要你的输入' : run.state === 'interrupted' ? '执行中断' : '执行失败', read: false, at: run.finishedAt || Date.now()});
   }
-  for (const run of native.runs.filter(run => run.state === 'succeeded')) {
-    const id = `native-${run.id}-artifact`;
-    if (artifacts.some(artifact => artifact.id === id)) continue;
-    const text = native.messages.filter(message => message.role === 'assistant' && message.id.startsWith(`${run.id}-`)).map(message => message.text).join('\n\n');
-    if (text.trim()) artifacts.push({id, sessionId: native.id, runId: run.id, title: native.title, text});
-  }
-  return {...state, sessions: old ? state.sessions.map(s => s.id === native.id ? session : s) : [...state.sessions, session], runs, notices, artifacts};
+  return {...state, sessions: old ? state.sessions.map(s => s.id === native.id ? session : s) : [...state.sessions, session], runs, notices};
 }

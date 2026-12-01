@@ -136,6 +136,7 @@ impl Provider {
             "codex" => args.extend(["app-server", "--listen", "stdio://"].map(String::from)),
             "claude" => {
                 args.extend(["--print", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--include-partial-messages", "--permission-mode", "manual", "--permission-prompts", "host"].map(String::from));
+                if !probe {args.push("--replay-user-messages".into());}
                 if probe {
                     args.extend(["--no-session-persistence", "--strict-mcp-config", "--settings", r#"{"disableAllHooks":true}"#].map(String::from));
                 } else {
@@ -199,7 +200,9 @@ pub fn reply(backend: &str, value: &Value) -> Option<(u64, Value)> {
 fn text(content: &Value) -> String {content.as_array().map(|items| items.iter().filter(|part| part["type"] == "text").filter_map(|part| part["text"].as_str()).collect::<Vec<_>>().join("\n\n")).unwrap_or_default()}
 fn assistant(session: &mut AgentSession, value: &str, replace: bool) {
     let Some(run) = session.runs.last().filter(|run| ["running", "needs_input"].contains(&run.state.as_str())) else {return;};
-    write_assistant(session, format!("{}-assistant", run.id), value, replace, None);
+    let mut key = format!("{}-assistant", run.id);
+    if let Some(input) = run.claude_steers.last() {key.push('-');key.push_str(input);}
+    write_assistant(session, key, value, replace, None);
 }
 fn write_assistant(session: &mut AgentSession, key: String, value: &str, replace: bool, timestamp: Option<u64>) {
     if value.is_empty() {return;}

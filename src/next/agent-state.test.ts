@@ -51,7 +51,8 @@ describe('native session projection', () => {
     initial.sessions[0].draft = 'next'; const map = initial.spaces[0].nodes;
     const next = mergeNativeSession(initial, native());
     expect(next.sessions[0]).toMatchObject({integrationId: 'codex', nodeId: 'link', draft: 'next', sourceId: 'thread', unread: false});
-    expect(next.spaces[0].nodes).toBe(map); expect(next.artifacts).toHaveLength(1);
+    expect(next.spaces[0].nodes).toBe(map); expect(next.artifacts).toEqual([]);
+    expect(next.sessions[0].messages).toEqual(native().messages);
     expect(next.notices).toHaveLength(0); expect(parseWorkbench(JSON.parse(JSON.stringify(next)))).toEqual(next);
   });
   it('migrates RC8 model choices and preserves them when native snapshots report thread settings', () => {
@@ -64,12 +65,12 @@ describe('native session projection', () => {
       selectedModel:'selected-model', selectedEffort:'high', effectiveModel:'current-model', effectiveEffort:'medium',
     });
   });
-  it('rejects stale or foreign updates and deduplicates background notices and artifacts', () => {
+  it('rejects stale or foreign updates and deduplicates background notices without copying replies', () => {
     let state = selectWorkspaceTab(createSession(initialWorkbench(), 'design', null, 'real', 1), 'design');
     state = mergeNativeSession(state, native());
     expect(state.sessions[0].unread).toBe(true); expect(state.notices).toHaveLength(1);
     expect(mergeNativeSession(state, native())).toBe(state);
-    state = mergeNativeSession(state, native(2)); expect(state.notices).toHaveLength(1); expect(state.artifacts).toHaveLength(1);
+    state = mergeNativeSession(state, native(2)); expect(state.notices).toHaveLength(1); expect(state.artifacts).toEqual([]);
     expect(mergeNativeSession(state, {...native(3), workspaceId: 'review'})).toBe(state);
   });
   it('never treats failure as an artifact or generates a map node automatically', () => {

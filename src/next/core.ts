@@ -272,11 +272,12 @@ export function advanceDemoRuns(state: WorkbenchState, at: number): WorkbenchSta
     const session = next.sessions.find(s => s.id === run.sessionId)!;
     const title = outcome === 'succeeded' ? '模拟执行完成' : outcome === 'needs_input' ? '模拟执行需要输入' : '模拟执行失败';
     const reply = outcome === 'succeeded'
-      ? '模拟执行已完成，会话记录和结果已保存。\n\n这是骨架阶段的固定示例回复，没有启动真实 Agent，也没有读取或修改项目文件。需要保留时，可以把结果放到地图。'
+      ? '模拟执行已完成。\n\n这是固定示例回复，没有启动真实 Agent，也没有读取或修改项目文件。'
       : outcome === 'needs_input' ? '模拟 Agent 正在等待你的输入。点击“继续模拟”后会完成本轮。' : '模拟了适配器返回失败的情况。你可以发送新消息重新验证流程。';
     next = {...next, runs: next.runs.map(r => r.id === run.id ? {...r, state: outcome} : r),
       sessions: next.sessions.map(s => s.id === session.id ? {...s, unread: true, messages: [...s.messages, {id: `${run.id}-${run.outcome}`, role: 'assistant', text: reply, at}]} : s),
-      artifacts: outcome === 'succeeded' ? [...next.artifacts, {id: `${run.id}-artifact`, sessionId: session.id, runId: run.id, title: '骨架流程验证记录（模拟）', text: reply}] : next.artifacts,
+      artifacts: outcome === 'succeeded' && run.mapAction === 'artifact'
+        ? [...next.artifacts, {id: `${run.id}-artifact`, sessionId: session.id, runId: run.id, title: '骨架流程验证记录（模拟）', text: reply}] : next.artifacts,
       notices: [...next.notices.filter(n => n.id !== `${run.id}-notice`), {id: `${run.id}-notice`, runId: run.id, workspaceId: session.workspaceId, sessionId: session.id, title, read: false, at}],
     };
     if (run.outcome === 'succeeded') next = applyRunMapChange(next, run.id, at);

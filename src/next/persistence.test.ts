@@ -9,9 +9,13 @@ describe('durable workspace snapshot', () => {
     state.sessions[0].draft = 'next draft';
     const source: NativeSession = {id:'real', workspaceId:'design', nodeId:null, backend:'codex', title:'Real', cwd:'C:/project', sourceId:'thread', createdAt:1, revision:4, messages:[{id:'r-final',role:'assistant',text:'Saved by native host',at:2}], runs:[{id:'r',state:'succeeded',startedAt:1,finishedAt:3,error:null}], requests:[], error:null};
     state = mergeNativeSession(state, source);
+    state.artifacts.push({id:'native-r-artifact',sessionId:'real',runId:'r',title:'Old reply copy',text:source.messages[0].text});
     const restored = parseWorkbench(JSON.parse(JSON.stringify(durableWorkbench(state))));
     expect(restored.sessions[0].messages).toEqual([]); expect(restored.sessions[0].draft).toBe('next draft'); expect(restored.sessions[0].nativeRevision).toBeUndefined();
-    const hydrated = mergeNativeSession(restored, source); expect(hydrated.sessions[0].messages).toEqual(source.messages); expect(hydrated.artifacts[0].text).toBe('Saved by native host'); expect(hydrated.spaces[0].dock).toEqual(state.spaces[0].dock);
+    const hydrated = mergeNativeSession(restored, source);
+    expect(hydrated.sessions[0].messages).toEqual(source.messages);
+    expect(hydrated.artifacts).toEqual([]);
+    expect(hydrated.spaces[0].dock).toEqual(state.spaces[0].dock);
   });
   it('preserves simulated and unknown-provider conversations instead of stripping their only copy', () => {
     const state = createSession(initialWorkbench(), 'design', null, 'demo', 1); state.sessions[0].messages.push({id:'m',role:'user',text:'Keep this',at:1});
