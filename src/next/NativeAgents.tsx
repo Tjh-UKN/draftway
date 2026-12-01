@@ -35,7 +35,7 @@ export interface AgentRuntime {
   prefetchModelOptions: (backend: string, workspaceId: string, cwd?: string, signal?: AbortSignal) => Promise<void>;
   transcripts?:SessionTranscripts;
   create: (args: {id: string; workspaceId: string; nodeId: string | null; backend: string; title: string; cwd?: string}) => void;
-  send: ChatSend; stop: (id: string) => void; respond: (id: string, requestId: string, answer: unknown) => void;
+  send: ChatSend; stop: (id: string) => void; respond: (id: string, requestId: string, answer: unknown) => Promise<void>;
   chooseDirectory: () => Promise<string | null>;
   remove: (ids: string[], workspaceId?: string) => Promise<void>;
   rename: (id: string, title: string) => Promise<void>;
@@ -128,16 +128,19 @@ export function useNativeAgents(_state: WorkbenchState, change: ChangeState, ena
       const text = request?.text ?? session.draft;
       const files = request ? request.files ?? [] : session.draftFiles ?? [];
       const queued = request?.queued === true;
+      const continuation = request?.continuation === true;
       const runId = request?.id ?? crypto.randomUUID();
       const active = currentState.current.runs.some(run =>
         run.sessionId === session.id && (run.state === 'running' || run.state === 'needs_input'));
       if ((!text.trim() && !files.length) || pendingSends.current.has(session.id) || active ||
           (queued && !canStartQueuedMessage(currentState.current, session.id, runId))) return false;
-      if (request && !queued && !currentState.current.runs.some(run =>
+      const retry = !!request && !queued && !continuation;
+      if (continuation && [...currentState.current.runs].reverse().find(run=>run.sessionId===session.id)?.state!=='interrupted') return false;
+      if (retry && !currentState.current.runs.some(run =>
         run.id === runId && run.sessionId === session.id && run.state === 'failed' && run.pendingText === text)) return false;
       pendingSends.current.add(session.id);
       const at = Date.now();
-      change(old => beginNativeSend(old, session.id, runId, text, at, !!request && !queued, files, queued));
+      change(old => beginNativeSend(old, session.id, runId, text, at, retry, files, queued, continuation));
       const args: {id: string; runId: string; text: string; files?: ChatFile[]; model?: string; effort?: string} = {id: session.id, runId, text};
       if (files.length) args.files = files;
       if (Object.hasOwn(agentNames, session.integrationId)) {
@@ -156,7 +159,7 @@ export function useNativeAgents(_state: WorkbenchState, change: ChangeState, ena
       change(old => pauseChatQueue(old, id));
       void invoke<NativeSession>('agent_stop', {id}).then(accept).catch(error => failure(id, error));
     },
-    respond(id, requestId, answer) {void invoke<NativeSession>('agent_respond', {id, requestId, answer}).then(accept).catch(error => failure(id, error));},
+    async respond(id, requestId, answer) {accept(await invoke<NativeSession>('agent_respond', {id, requestId, answer}));},
     async chooseDirectory() {const value = await openDialog({directory: true, multiple: false, title: '选择工作区目录'}); return typeof value === 'string' ? value : null;}
   }),[backends,backendScan,refreshBackends,prefetchModelOptions,error,transcripts,accept,failure,change]);
   useChatQueue(_state,native && enabled && queueEnabled,runtime.send,sendSettled);

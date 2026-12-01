@@ -19,6 +19,7 @@ enum ActivityKind {
     Tool,
     Thinking,
     Plan,
+    Request,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -46,6 +47,20 @@ pub struct Activity {
     exit_code: Option<i64>,
     #[serde(default, rename = "afterMessageId", skip_serializing_if = "Option::is_none")]
     pub(super) after_message_id: Option<String>,
+}
+
+pub fn answered_request(id: &str, title: &str, decision: &str, anchor: Option<String>) -> Activity {
+    Activity {
+        id: format!("$request-{id}"),
+        kind: ActivityKind::Request,
+        title: decision.into(),
+        status: ActivityStatus::Completed,
+        detail: Some(bounded(title, 2000)).filter(|title| !title.is_empty()),
+        subject: None,
+        output: None,
+        exit_code: None,
+        after_message_id: anchor,
+    }
 }
 
 fn bounded(text: &str, max: usize) -> String {

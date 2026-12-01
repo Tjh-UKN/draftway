@@ -496,7 +496,7 @@ export default function Workbench() {
         return <SessionView state={state} session={session} active={active&&!knowledgeOpen} visible={visible&&!knowledgeOpen} change={change} onNode={id => {const nodeId = id || session.nodeId; if (nodeId) openNode(nodeId);}}/>;
       }}/></div>
       {knowledgeVisited&&<div className="personal-knowledge-host" hidden={!knowledgeOpen}>{knowledge.error&&<p className="knowledge-collection-error" role="alert">{knowledge.error}<button className="text-button" onClick={knowledge.retry}>重试入库</button></p>}<BusinessView workspaceId="personal" tab={personalKnowledgeTab} active={knowledgeOpen} onChange={tab=>{if(tab.kind==='business'&&tab.page!=='knowledge'){setKnowledgeVisited(false);openBusiness(tab.page);}}} flush={persistence.flush} onWorkspace={()=>setKnowledgeOpen(false)}/></div>}
-      {!knowledgeOpen&&space.sessionPanelOpen && <aside className="workspace-session-panel" id="workspace-session-panel" aria-label="当前工作区会话"><header><h2>会话记录（{sessions.length}）</h2><button className="icon-button" aria-label="收起会话面板" onClick={() => updateSpace(w => ({...w, sessionPanelOpen: false}))}><X size={16}/></button></header><p className="quiet-note">{space.name} · 关闭页签后仍可在这里重新打开</p><SessionManagement key={space.id} state={state} workspaceId={space.id} disabled={!persistence.ready || persistence.readOnly} onOpen={openAgent} onRename={renameManagedSession} onDelete={session => setDeletion({kind: 'session', id: session.id, name: session.title})}/></aside>}
+      {!knowledgeOpen&&space.sessionPanelOpen && <aside className="workspace-session-panel" id="workspace-session-panel" aria-label="当前工作区会话"><header><h2>会话记录（{sessions.length}）</h2><button className="icon-button" aria-label="收起会话面板" onClick={() => updateSpace(w => ({...w, sessionPanelOpen: false}))}><X size={16}/></button></header><SessionManagement key={space.id} state={state} workspaceId={space.id} disabled={!persistence.ready || persistence.readOnly} onOpen={openAgent} onRename={renameManagedSession} onDelete={session => setDeletion({kind: 'session', id: session.id, name: session.title})}/></aside>}
 
     </div>
     </div>
@@ -507,7 +507,7 @@ export default function Workbench() {
       trigger={createMenuOpen ? managementMenu.trigger : undefined} actions={managementActions} onClose={() => setManagementMenu(null)}/>}
 
     {renamingSession && <RenameSessionDialog session={renamingSession} onClose={() => setRenamingSession(null)} onSave={renameManagedSession}/>}
-    {deletion && <DeleteDialog title={deletion.kind === 'workspace' ? '删除工作区' : '删除会话'} description={deletion.kind === 'workspace' ? `删除「${deletion.name}」的地图、布局，以及其中全部 ${state.sessions.filter(session => session.workspaceId === deletion.id).length} 个会话与执行记录。` : `删除「${deletion.name}」的消息、草稿、执行记录和会话产物。已保留到地图的内容继续保留。`} onClose={() => setDeletion(null)} onDelete={removeContent}/>}
+    {deletion && <DeleteDialog session={deletion.kind==='session'} title={deletion.kind === 'workspace' ? '删除工作区' : '删除会话'} description={deletion.kind === 'workspace' ? `删除「${deletion.name}」的地图、布局，以及其中全部 ${state.sessions.filter(session => session.workspaceId === deletion.id).length} 个会话与执行记录。` : `删除「${deletion.name}」的消息、草稿、执行记录和会话产物。已保留到地图的内容继续保留。`} onClose={() => setDeletion(null)} onDelete={removeContent}/>}
     {groupEditor && (!groupEditor.id || editingGroup) && <WorkspaceGroupDialog group={editingGroup} groups={workspaceGroups}
       onClose={() => setGroupEditor(null)} onSave={name => {
         if (editingGroup) change(s => updateWorkspaceGroup(s, editingGroup.id, group => ({...group, name})));

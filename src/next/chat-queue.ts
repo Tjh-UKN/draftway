@@ -10,7 +10,7 @@ export interface QueuedMessage {
   effort?: string;
 }
 
-export type ChatSend = (session: AgentSession, request?: QueuedMessage & {queued?: true}) => boolean | void;
+export type ChatSend = (session: AgentSession, request?: QueuedMessage & {queued?: true; continuation?: true}) => boolean | void;
 
 export function isChatQueue(value: unknown): value is QueuedMessage[] {
   if (!Array.isArray(value)) return false;
@@ -50,10 +50,27 @@ export function resumeChatQueue(state: WorkbenchState, id: string) {
     ? {...session, queuePaused: undefined} : session);
 }
 
-export function changeQueuedMessage(state: WorkbenchState, id: string, messageId: string, text?: string) {
-  return updateSession(state, id, session => session.queuedMessages?.some(item => item.id === messageId)
-    ? {...session, queuedMessages: text === undefined ? session.queuedMessages.filter(item => item.id !== messageId)
-      : session.queuedMessages.map(item => item.id === messageId ? {...item, text} : item)} : session);
+export function changeQueuedMessage(state: WorkbenchState, id: string, messageId: string, text?: string, files?: ChatFile[]) {
+  return updateSession(state, id, session => {
+    const messages = session.queuedMessages;
+    if (!messages?.some(item => item.id === messageId)) return session;
+    const queuedMessages = text === undefined ? messages.filter(item => item.id !== messageId)
+      : messages.map(item => item.id === messageId ? {...item, text, files: files ?? item.files} : item);
+    return {...session, queuedMessages, queuePaused: queuedMessages.length ? session.queuePaused : undefined};
+  });
+}
+
+export function moveQueuedMessage(state: WorkbenchState, id: string, messageId: string, targetId: string, send = false) {
+  return updateSession(state, id, session => {
+    const messages = session.queuedMessages ?? [];
+    const from = messages.findIndex(message => message.id === messageId);
+    const to = messages.findIndex(message => message.id === targetId);
+    if (from < 0 || to < 0 || (from === to && !send)) return session;
+    const queuedMessages = [...messages];
+    const [message] = queuedMessages.splice(from, 1);
+    queuedMessages.splice(to, 0, message);
+    return {...session, queuedMessages, queuePaused: send ? undefined : session.queuePaused};
+  });
 }
 
 function canSendFromQueue(state: WorkbenchState, session: AgentSession | undefined, headId: string) {

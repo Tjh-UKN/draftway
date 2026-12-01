@@ -1,3 +1,5 @@
+import {Check, ChevronDown, Search} from 'lucide-react';
+import {useId,useLayoutEffect,useRef,useState} from 'react';
 import type {AgentModelOptions} from './NativeAgents';
 import './agent-composer-options.css';
 
@@ -35,7 +37,6 @@ export function AgentComposerOptions({provider, options, error, model, effort, e
   const {models} = options;
   const current = models.find(option => option.model === selectedModel);
   const efforts = current?.supportedReasoningEfforts ?? [];
-  const listedEffort = efforts.some(option => option.reasoningEffort === selectedEffort);
 
   function selectModel(value: string) {
     const nextModel = models.find(option => option.model === value);
@@ -47,23 +48,67 @@ export function AgentComposerOptions({provider, options, error, model, effort, e
   }
 
   return <div className="agent-composer-options">
-    <label>
-      <span>模型</span>
-      <select aria-label="模型" title={selectedModel ?? undefined} value={selectedModel || ''} disabled={disabled || !models.length}
-        onChange={event => selectModel(event.target.value)}>
-        {!selectedModel && <option value="" disabled>使用 {provider} 默认</option>}
-        {selectedModel && !current && <option value={selectedModel} disabled>{selectedModel}</option>}
-        {models.map(option => <option key={option.id} value={option.model}>{option.displayName || option.model}</option>)}
-      </select>
-    </label>
-    <label>
-      <span>推理强度</span>
-      <select aria-label="推理强度" title={selectedEffort ?? undefined} value={selectedEffort || ''} disabled={disabled || !efforts.length}
-        onChange={event => onSelect(selectedModel, event.target.value)}>
-        {!selectedEffort && <option value="" disabled>使用 {provider} 默认</option>}
-        {selectedEffort && !listedEffort && <option value={selectedEffort} disabled>{effortName(selectedEffort)}</option>}
-        {efforts.map(option => <option key={option.reasoningEffort} value={option.reasoningEffort} title={option.description}>{effortName(option.reasoningEffort)}</option>)}
-      </select>
-    </label>
+    <OptionPill label="模型" value={selectedModel} summary={current?.displayName||selectedModel||provider}
+      choices={models.map(option=>({value:option.model,label:option.displayName||option.model}))}
+      disabled={disabled||!models.length} search={models.length>6} onSelect={selectModel}/>
+    {(efforts.length>0||selectedEffort)&&<OptionPill label="推理强度" value={selectedEffort??undefined}
+      summary={selectedEffort?effortName(selectedEffort):'推理强度'} disabled={disabled||!efforts.length}
+      choices={efforts.map(option=>({value:option.reasoningEffort,label:effortName(option.reasoningEffort),description:option.description}))}
+      onSelect={value=>onSelect(selectedModel,value)}/>}
+  </div>;
+}
+
+function OptionPill({label,value,summary,choices,disabled,search,onSelect}:{
+  label:string;value?:string;summary:string;choices:{value:string;label:string;description?:string}[];
+  disabled:boolean;search?:boolean;onSelect:(value:string)=>void;
+}){
+  const id=useId();
+  const root=useRef<HTMLDivElement>(null);
+  const anchor=useRef<HTMLButtonElement>(null);
+  const searchField=useRef<HTMLInputElement>(null);
+  const [open,setOpen]=useState(false);
+  const [query,setQuery]=useState('');
+  const needle=query.trim().toLowerCase();
+  const visible=choices.filter(option=>`${option.label} ${option.value}`.toLowerCase().includes(needle));
+  const shown=open&&!disabled;
+  useLayoutEffect(()=>{
+    if(!shown)return;
+    const node=root.current;
+    (searchField.current??node?.querySelector<HTMLButtonElement>('[aria-checked=true]')??
+      node?.querySelector<HTMLButtonElement>('[role=menuitemradio]'))?.focus();
+    const outside=(event:PointerEvent)=>{if(event.target instanceof Node&&!node?.contains(event.target))setOpen(false);};
+    document.addEventListener('pointerdown',outside,true);
+    return()=>document.removeEventListener('pointerdown',outside,true);
+  },[shown]);
+  function select(next:string){
+    setOpen(false);
+    onSelect(next);
+    anchor.current?.focus();
+  }
+  return <div className="agent-option-pill" ref={root} onBlur={event=>{
+    if(!event.currentTarget.contains(event.relatedTarget))setOpen(false);
+  }} onKeyDown={event=>{
+    if(event.nativeEvent.isComposing||event.keyCode===229)return;
+    if(event.key==='Escape'&&shown){event.preventDefault();event.stopPropagation();setOpen(false);anchor.current?.focus();return;}
+    const items=[...(root.current?.querySelectorAll<HTMLButtonElement>('[role=menuitemradio]')??[])];
+    if(event.key==='Enter'&&event.target===searchField.current&&visible.length){event.preventDefault();select(visible[0].value);return;}
+    if(!['ArrowUp','ArrowDown'].includes(event.key))return;
+    event.preventDefault();
+    if(!shown&&!disabled){setQuery('');setOpen(true);return;}
+    const index=items.indexOf(document.activeElement as HTMLButtonElement);
+    if(items.length)items[(index<0?(event.key==='ArrowUp'?items.length-1:0):(index+(event.key==='ArrowDown'?1:-1)+items.length)%items.length)]?.focus();
+  }}>
+    <button ref={anchor} type="button" className="agent-option-trigger" aria-label={`${label}：${summary}`} title={`${label}：${summary}`}
+      aria-haspopup="menu" aria-controls={shown?id:undefined} aria-expanded={shown} disabled={disabled}
+      onClick={()=>{setQuery('');setOpen(!shown);}}><span>{summary}</span><ChevronDown size={12}/></button>
+    {shown&&<div id={id} className="agent-option-menu">
+      {search&&<label className="agent-option-search"><Search size={14}/><input ref={searchField} aria-label="搜索模型" placeholder="搜索模型…" value={query} onChange={event=>setQuery(event.target.value)}/></label>}
+      <div role="menu" aria-label={label} className="agent-option-items">
+        {visible.map(option=><button key={option.value} type="button" role="menuitemradio" aria-checked={option.value===value} onClick={()=>select(option.value)}>
+          <span>{option.label}{option.description&&<small>{option.description}</small>}</span>{option.value===value&&<Check size={14}/>}
+        </button>)}
+        {!visible.length&&<p role="status">没有匹配的模型</p>}
+      </div>
+    </div>}
   </div>;
 }

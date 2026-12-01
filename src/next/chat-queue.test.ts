@@ -1,6 +1,6 @@
 import {expect,it} from 'vitest';
 import {beginNativeSend,mergeNativeSession,rejectNativeSend,type NativeSession} from './agent-state';
-import {canStartQueuedMessage,changeQueuedMessage,enqueueChatMessage,isChatQueue,pauseChatQueue,resumeChatQueue} from './chat-queue';
+import {canStartQueuedMessage,changeQueuedMessage,enqueueChatMessage,isChatQueue,moveQueuedMessage,pauseChatQueue,resumeChatQueue} from './chat-queue';
 import {createSession,initialWorkbench,parseWorkbench,type Run} from './core';
 import {durableWorkbench} from './persistence';
 
@@ -42,6 +42,19 @@ it('keeps order and attachment settings during edits without changing the indepe
   expect(state.sessions[0]).toMatchObject({draft:'separate unsent draft',queuedMessages:[{...first,text:'Edited message'},second]});
   state = changeQueuedMessage(state,'a',first.id);
   expect(state.sessions[0].queuedMessages).toEqual([second]);
+});
+
+it('reorders full queue entries without dispatching and explicitly promotes an idle entry for sending',()=>{
+  let state=enqueueChatMessage(enqueueChatMessage(setup(),'a',first),'a',second);
+  state=pauseChatQueue(state,'a');
+  state=moveQueuedMessage(state,'a',second.id,first.id);
+  expect(state.sessions[0]).toMatchObject({queuedMessages:[second,first],queuePaused:true});
+  state=changeQueuedMessage(state,'a',second.id,'', [file]);
+  state.runs[0].state='succeeded';
+  expect(canStartQueuedMessage(state,'a',second.id)).toBe(false);
+  state=moveQueuedMessage(state,'a',second.id,second.id,true);
+  expect(canStartQueuedMessage(state,'a',second.id)).toBe(true);
+  expect(state.sessions[0].queuedMessages).toEqual([{...second,text:'',files:[file]},first]);
 });
 
 it('restores pending queue entries paused and resumes only in the original native chat',()=>{

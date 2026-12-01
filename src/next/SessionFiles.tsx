@@ -1,7 +1,8 @@
 import {invoke, isTauri} from '@tauri-apps/api/core';
 import {open as openDialog} from '@tauri-apps/plugin-dialog';
-import {FileText, Paperclip, X} from 'lucide-react';
-import {useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent, type RefObject} from 'react';
+import {getCurrentWebview} from '@tauri-apps/api/webview';
+import {FileText, Paperclip, Plus, X} from 'lucide-react';
+import {useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent, type RefObject} from 'react';
 import {chatFileKey, chatFileLimit, findFileMention, isChatFile, removeFileMention, type ChatFile} from './session-files';
 import './session-files.css';
 
@@ -13,6 +14,7 @@ interface Props {
   value: string;
   onChangeValue: (value: string) => void;
   input: RefObject<HTMLTextAreaElement | null>;
+  dropSurface?: RefObject<HTMLDivElement | null>;
 }
 
 type FileMatch = ChatFile & {relativePath?: string};
@@ -28,7 +30,7 @@ function errorText(error: unknown, fallback: string) {
   return typeof error === 'string' ? error : error instanceof Error ? error.message : fallback;
 }
 
-export function useSessionFiles({id, enabled, files, onChangeFiles, value, onChangeValue, input}: Props) {
+export function useSessionFiles({id, enabled, files, onChangeFiles, value, onChangeValue, input, dropSurface}: Props) {
   const native = typeof window !== 'undefined' && isTauri();
   const ready = native && enabled && files.length < chatFileLimit;
   const menuId = useId();
@@ -38,6 +40,7 @@ export function useSessionFiles({id, enabled, files, onChangeFiles, value, onCha
   const [index, setIndex] = useState(0);
   const [choosing, setChoosing] = useState(false);
   const [fileError, setFileError] = useState('');
+  const [dropActive,setDropActive]=useState(false);
   const pendingCaret = useRef<number | null>(null);
   const current = useRef({id, enabled, files, onChangeFiles});
   const picking = useRef(false);
@@ -92,7 +95,7 @@ export function useSessionFiles({id, enabled, files, onChangeFiles, value, onCha
     return () => {alive = false; window.clearTimeout(timer);};
   }, [id, query]);
 
-  function addFiles(added: ChatFile[]) {
+  const addFiles=useCallback((added: ChatFile[])=>{
     const known = new Set(current.current.files.map(chatFileKey));
     const next = [...current.current.files];
     let reachedLimit = false;
@@ -105,7 +108,30 @@ export function useSessionFiles({id, enabled, files, onChangeFiles, value, onCha
     }
     setFileError(reachedLimit ? `每条消息最多添加 ${chatFileLimit} 个文件` : '');
     if (next.length !== current.current.files.length) current.current.onChangeFiles(next);
-  }
+  },[]);
+  const attachPaths=useCallback((paths:string[])=>{
+    const attachments=paths.map(path=>({kind:'attachment' as const,path,name:path.split(/[\\/]/).at(-1)??''}));
+    addFiles(attachments.filter(isChatFile));
+    if(attachments.some(file=>!isChatFile(file)))setFileError('有文件无法添加，请检查文件名');
+  },[addFiles]);
+
+  useEffect(()=>{
+    if(!ready||!dropSurface){setDropActive(false);return;}
+    let listening=true;
+    const registration=getCurrentWebview().onDragDropEvent(({payload})=>{
+      if(!listening||!current.current.enabled)return;
+      if(payload.type==='leave'){setDropActive(false);return;}
+      const {x,y}=payload.position;
+      const target=document.elementFromPoint(x/devicePixelRatio,y/devicePixelRatio);
+      const inside=!!target&&!!dropSurface.current?.contains(target);
+      if(payload.type==='drop'){
+        setDropActive(false);
+        if(inside)attachPaths(payload.paths);
+      }else setDropActive(inside);
+    });
+    void registration.catch(()=>{if(listening)setDropActive(false);});
+    return()=>{listening=false;void registration.then(unlisten=>unlisten()).catch(()=>{});};
+  },[ready,dropSurface,attachPaths]);
 
   async function chooseAttachments() {
     if (!ready || picking.current) return;
@@ -115,9 +141,7 @@ export function useSessionFiles({id, enabled, files, onChangeFiles, value, onCha
     try {
       const selected = await openDialog({title: '添加会话附件', multiple: true});
       if (!selected || current.current.id !== id || !current.current.enabled) return;
-      const attachments = selected.map(path => ({kind: 'attachment' as const, path, name: path.split(/[\\/]/).at(-1) ?? ''}));
-      addFiles(attachments.filter(isChatFile));
-      if (attachments.some(file => !isChatFile(file))) setFileError('有文件无法添加，请检查文件名');
+      attachPaths(selected);
     } catch (error) {
       if (current.current.id === id && current.current.enabled) setFileError(errorText(error, '无法打开文件选择器'));
     } finally {
@@ -153,6 +177,7 @@ export function useSessionFiles({id, enabled, files, onChangeFiles, value, onCha
   }
 
   return {
+    dropActive,
     textareaProps: {
       onFocus: readSelection,
       onSelect: readSelection,
@@ -164,7 +189,7 @@ export function useSessionFiles({id, enabled, files, onChangeFiles, value, onCha
     handleKeyDown,
     picker: native && <button type="button" className="icon-button" aria-label="添加会话附件"
       title={files.length < chatFileLimit ? '添加附件 · 输入 @ 引用工作目录中的文件' : `每条消息最多添加 ${chatFileLimit} 个文件`}
-      disabled={!ready || choosing} onClick={() => {void chooseAttachments();}}><Paperclip size={15}/></button>,
+      disabled={!ready || choosing} onClick={() => {void chooseAttachments();}}><Plus size={17}/></button>,
     chips: <>{files.length > 0 && <ul className="session-file-chips" aria-label="本条消息的文件">{files.map(file => {
       const isReference = file.kind === 'reference';
       const Icon = isReference ? FileText : Paperclip;

@@ -12,12 +12,13 @@ export interface NativeSession {
   effectiveModel?: string | null; effectiveEffort?: string | null;
 }
 export function beginNativeSend(state: WorkbenchState, id: string, runId: string, text: string, at: number,
-  retry = false, files: ChatFile[] = [], queued = false): WorkbenchState {
+  retry = false, files: ChatFile[] = [], queued = false, continuation = false): WorkbenchState {
   if (queued && !canStartQueuedMessage(state, id, runId)) return state;
   if (retry && !state.runs.some(run => run.id === runId && run.sessionId === id && run.state === 'failed' && run.pendingText === text)) return state;
   const agent = state.sessions.find(session => session.id === id)?.agentId;
   const phase = agent === 'codex' || agent === 'pi' ? 'sending' : undefined;
   const fileFields = files.length ? {files} : {};
+  const preserveDraft = retry || queued || continuation;
   return {
     ...state,
     runs: [...state.runs.filter(run => run.id !== runId), {
@@ -25,8 +26,8 @@ export function beginNativeSend(state: WorkbenchState, id: string, runId: string
       ...(files.length ? {pendingFiles: files} : {}),
     }],
     sessions: state.sessions.map(session => session.id === id ? {
-      ...session, draft: retry || queued ? session.draft : '',
-      draftFiles: retry || queued ? session.draftFiles : undefined,
+      ...session, draft: preserveDraft ? session.draft : '',
+      draftFiles: preserveDraft ? session.draftFiles : undefined,
       connectionError: undefined,
       queuedMessages: queued ? session.queuedMessages?.slice(1) : session.queuedMessages,
       queuePaused: session.queuedMessages?.length ? session.queuePaused : undefined,

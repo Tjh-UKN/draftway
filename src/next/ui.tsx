@@ -8,10 +8,23 @@ export function Star({size = 22}: {size?: number}) {
 export function SpaceSymbol({space, size = 17}: {space: Pick<Space, 'symbol'>; size?: number}) {
   return space.symbol === 'star' ? <Star size={size}/> : space.symbol === 'code' ? <Code2 size={size}/> : <BookOpen size={size}/>;
 }
-export function Dialog({title, children, onClose}: {title: string; children: ReactNode; onClose: () => void}) {
+export function Dialog({title, children, onClose, className}: {title: string; children: ReactNode; onClose: () => void; className?: string}) {
   const ref = useRef<HTMLDialogElement>(null);
-  useEffect(() => {const element = ref.current!; element.showModal(); element.querySelector<HTMLElement>('input, textarea, select')?.focus(); return () => element.close();}, []);
-  return <dialog ref={ref} className="shell-dialog" aria-label={title} onCancel={onClose} onClick={event => {if (event.target === event.currentTarget) onClose();}}><header><h2>{title}</h2><button className="icon-button" aria-label="关闭弹窗" onClick={onClose}><X size={17}/></button></header>{children}</dialog>;
+  useEffect(() => {
+    const element = ref.current!;
+    element.showModal();
+    (element.querySelector<HTMLElement>('[data-dialog-initial-focus]') ?? element.querySelector<HTMLElement>('input, textarea, select'))?.focus();
+    return () => element.close();
+  }, []);
+  return <dialog ref={ref} className={className?`shell-dialog ${className}`:'shell-dialog'} aria-label={title}
+    onCancel={event=>{event.preventDefault();onClose();}}
+    onClick={event=>{
+      if(event.target!==event.currentTarget)return;
+      const box=event.currentTarget.getBoundingClientRect();
+      if(event.clientX<box.left||event.clientX>box.right||event.clientY<box.top||event.clientY>box.bottom)onClose();
+    }}>
+    <header><h2>{title}</h2><button type="button" className="icon-button" aria-label="关闭弹窗" onClick={onClose}><X size={17}/></button></header>{children}
+  </dialog>;
 }
 export function Empty({title, children}: {title: string; children?: ReactNode}) {
   return <div className="empty-state"><Star size={26}/><h2>{title}</h2>{children}</div>;

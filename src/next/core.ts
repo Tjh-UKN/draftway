@@ -43,7 +43,7 @@ export type MapAction = 'reply' | 'progress' | 'update' | 'artifact';
 export type RunPhase = 'sending' | 'connecting' | 'submitting' | 'executing' | 'responding';
 export interface RunActivity {
   id: string;
-  kind: 'command' | 'files' | 'search' | 'tool' | 'thinking' | 'plan';
+  kind: 'command' | 'files' | 'search' | 'tool' | 'thinking' | 'plan' | 'request';
   title: string;
   status: 'running' | 'completed' | 'failed' | 'cancelled';
   detail?: string;

@@ -732,8 +732,22 @@ impl AgentHost {
             "elicitation" => {let action=answer["action"].as_str().filter(|action|["accept","decline","cancel"].contains(action)).ok_or("请选择允许或拒绝")?;if action=="accept" && !answer["content"].is_object(){return Err("表单内容无效".into());}json!({"action":action,"content":if action=="accept"{answer["content"].clone()}else{Value::Null}})},
             _ => return Err("请求类型暂不支持".into()),
         };
+        let label = match result["decision"].as_str().or_else(||result["action"].as_str()) {
+            Some("accept") => "已允许本次",
+            Some("decline") => "已拒绝",
+            Some("cancel") => "已取消请求",
+            _ => "已提交回答",
+        };
+        let run_id = session.runs.last().map(|run| run.id.as_str());
+        let anchor = session.messages.last().map(|message| message.id.clone());
         rpc.write(if session.backend == "codex" {json!({"id":request.source_id,"result":result})} else {providers::response(&session.backend, request, result)?})?;
-        self.update(id, |s| {s.requests.retain(|r| r.id != request_id); if s.requests.is_empty() {if let Some(run) = s.runs.last_mut().filter(|r| r.state == "needs_input") {run.state = "running".into();}}})
+        self.update(id, |s| {
+            if let Some(run) = s.runs.last_mut().filter(|r| Some(r.id.as_str()) == run_id) {
+                s.requests.retain(|r| r.id != request_id);
+                feedback::upsert(&mut run.activity, feedback::answered_request(request_id, &request.title, label, anchor));
+                if s.requests.is_empty() && run.state == "needs_input" {run.state = "running".into();}
+            }
+        })
     }
     pub fn shutdown(&self) {
         if let Ok(mut sessions) = self.sessions.lock() {

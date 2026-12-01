@@ -1,24 +1,46 @@
 .chat-queue {
-  margin-bottom: 9px;
-  padding-bottom: 7px;
-  border-bottom: 1px solid var(--app-line);
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  margin-bottom: 6px;
   color: var(--app-muted);
   font-size: 11px;
 }
 .chat-queue header, .chat-queue li {
   display: flex;
   align-items: center;
-  gap: 8px;
-  min-height: 27px;
+  gap: 5px;
+  min-height: 29px;
 }
-.chat-queue header { justify-content: space-between; }
+.chat-queue header { flex-shrink: 0; justify-content: space-between; padding-inline: 5px; }
 .chat-queue ol {
   margin: 0;
   padding: 0;
   list-style: none;
-  max-height: 108px;
+  max-height: min(30vh, 185px);
   overflow-y: auto;
+  scrollbar-width: thin;
 }
+.chat-queue ol:has(.queue-editor) { max-height: min(42vh, 288px); }
+.chat-queue li {
+  margin-block: 3px;
+  padding: 2px 5px;
+  border: 1px solid var(--chat-border);
+  border-radius: 8px;
+  background: var(--chat-surface);
+}
+.chat-queue li[data-drop-target] { border-color: var(--app-accent); background: var(--app-accent-soft); }
+.queue-grip, .queue-action { display: grid; place-items: center; flex: none; width: 22px; height: 23px; border-radius: 5px; }
+.queue-grip { cursor: grab; }
+.queue-grip:active { cursor: grabbing; }
+.queue-grip:disabled { opacity: .35; }
+.queue-clock { flex: none; }
+.queue-action:hover:not(:disabled), .queue-grip:hover:not(:disabled) { background: var(--app-hover); color: var(--app-text); }
+.queue-editor { width: 100%; min-width: 0; padding: 5px; }
+.queue-editor .session-file-suggestions { position: static; margin-bottom: 5px; max-height: 100px; }
+.queue-editor-actions { display: flex; justify-content: flex-end; align-items: center; gap: 5px; }
+.queue-editor-actions .icon-button { margin-right: auto; }
+.queue-editor-actions .primary-button { padding: 4px 9px; }
 .chat-queue-preview, .chat-queue li textarea { flex: 1; min-width: 0; }
 .chat-queue-preview, .chat-queue-preview small {
   overflow: hidden;
@@ -27,6 +49,8 @@
 }
 .chat-queue-preview small { display: block; color: var(--app-faint); }
 .chat-queue li textarea {
+  width: 100%;
+  padding: 5px 7px;
   color: var(--app-text);
   background: var(--app-raised);
   border: 1px solid var(--app-line);
