@@ -1,6 +1,6 @@
 import {useCallback,useEffect,useId,useMemo,useRef,useState} from 'react';
 import {ChevronRight, CircleAlert, Files, LoaderCircle, MessageSquare, PanelsLeftRight, Terminal, Trash2} from 'lucide-react';
-import {latestRun, sessionNodeIds, statusNames, type AgentSession, type WorkbenchState} from './core';
+import {latestRun, sessionNodeIds, statusNames, type AgentSession, type ClaudePermissionMode, type WorkbenchState} from './core';
 import {sessionAdapter} from './adapters';
 import {agentNames} from './integrations';
 import {modelCatalogDirectory, useAgentRuntime, type AgentModelOptions} from './NativeAgents';
@@ -11,7 +11,7 @@ import {enqueueChatMessage} from './chat-queue';
 import type {ChatFile} from './session-files';
 import {SessionTranscript} from './SessionTranscript';
 import {RunActivity} from './RunActivity';
-import {AgentComposerOptions} from './AgentComposerOptions';
+import {AgentComposerOptions, ClaudePermissionPicker} from './AgentComposerOptions';
 import {isHtmlReport,openLocalReport} from './local-report';
 import CopyButton from '../CopyButton';
 import {SessionRequest} from './SessionRequest';
@@ -49,6 +49,8 @@ export function SessionView({state, session, change, onNode, onDelete, active = 
   const [optionsRetry, setOptionsRetry] = useState(0);
   const readModelOptions = runtime?.modelOptions;
   const {id, integrationId: backend, cwd} = session;
+  const [permissionPending, setPermissionPending] = useState(false);
+  const [permissionError, setPermissionError] = useState('');
   const sessionRuns = useMemo(() => state.runs.filter(run => run.sessionId === id), [state.runs, id]);
   const activityRuns = demo ? undefined : sessionRuns;
   const unsentRuns = sessionRuns.filter(run => run.state === 'failed' && run.pendingText !== undefined);
@@ -76,7 +78,7 @@ export function SessionView({state, session, change, onNode, onDelete, active = 
     return () => {active = false; void subscription.then(unlisten => unlisten()).catch(() => {});};
   }, [readModelOptions, fetchOptions, id, backend, directory, modelOptionsScope, optionsRetry]);
   const currentOptions = modelOptions?.scope === modelOptionsScope ? modelOptions : undefined;
-  const canSend = demo ? !!adapter : !!runtime && !runtime.readOnly && !!session.nativeRevision;
+  const canSend = demo ? !!adapter : !!runtime && !runtime.readOnly && !!session.nativeRevision && !permissionPending;
   const composer=useRef<SessionComposerHandle>(null);
   const surface=useRef<HTMLDivElement>(null);
   const addQuote=useCallback((text:string)=>composer.current?.quote(text),[]);
@@ -111,6 +113,18 @@ export function SessionView({state, session, change, onNode, onDelete, active = 
     if (adapter) change(current => adapter.start(current, session.id, text, 'succeeded', id, at));
   },[busy,canSend,demo,runtime,session,adapter,change]);
   const stop=useCallback(()=>{if(demo&&run&&adapter)change(current=>adapter.cancel(current,run.id));else runtime?.stop(session.id);},[demo,run,adapter,change,runtime,session.id]);
+  async function selectPermissionMode(mode: ClaudePermissionMode) {
+    if (!runtime || permissionPending || mode === (session.claudePermissionMode ?? 'default')) return;
+    setPermissionPending(true);
+    setPermissionError('');
+    try {
+      await runtime.setClaudePermissionMode(id, mode);
+    } catch (error) {
+      setPermissionError(`授权模式切换失败。 ${error instanceof Error ? error.message : String(error)}`);
+    } finally {
+      setPermissionPending(false);
+    }
+  }
   const firstMessage=!session.messages.length&&!unsentRuns.length&&!run;
   return <div className="session-view" ref={surface} data-chat-width={width} aria-label={`会话：${session.title}`}>
     <div className="session-context">
@@ -165,11 +179,15 @@ export function SessionView({state, session, change, onNode, onDelete, active = 
       {run?.state === 'cancelled' && <p className="quiet-note">本轮已停止。</p>}
       {run?.context && <details className="artifact"><summary>本轮引用的节点与材料</summary><pre className="material-text">{run.context}</pre></details>}
     </SessionTranscript>
+    {permissionError && <p className="agent-error" role="alert">{permissionError}</p>}
     <SessionComposer key={session.id} ref={composer} dropSurface={surface} session={session} change={change} active={active&&visible} busy={busy} stopping={!!run?.stopping}
       disabled={demo?!adapter:!runtime||!!runtime.readOnly} canSend={canSend} onSend={send} onStop={stop} queueEnabled={!demo}
       onSteer={canSteer&&runtime?(text,files,queued)=>runtime.steer(session.id,run.id,text,files,queued):undefined}
       request={!demo&&runtime&&!runtime.readOnly&&!!session.requests?.length&&session.requests.map(request=><SessionRequest key={request.id} request={request} onRespond={answer=>runtime.respond(session.id,request.id,answer)}/>)}
-      options={runtime && hasModelOptions && <AgentComposerOptions provider={provider} options={currentOptions?.options}
+      options={runtime && hasModelOptions && <>
+        {backend === 'claude' && <ClaudePermissionPicker mode={session.claudePermissionMode} pending={permissionPending}
+          disabled={!!runtime.readOnly || !session.nativeRevision} onSelect={mode=>void selectPermissionMode(mode)}/>}
+        <AgentComposerOptions provider={provider} options={currentOptions?.options}
         error={currentOptions?.error ?? (runtime.readOnly ? '会话为只读' : !session.nativeRevision ? session.connectionError : undefined)}
         model={session.selectedModel} effort={session.selectedEffort} effectiveModel={session.effectiveModel} effectiveEffort={session.effectiveEffort}
         disabled={!!runtime.readOnly || !session.nativeRevision}
@@ -177,7 +195,8 @@ export function SessionView({state, session, change, onNode, onDelete, active = 
           ...current,
           sessions:current.sessions.map(item=>item.id===session.id ? {...item,selectedModel:model,selectedEffort:effort} : item),
         }))}
-        onRetry={()=>setOptionsRetry(attempt=>attempt+1)}/>}/>
+        onRetry={()=>setOptionsRetry(attempt=>attempt+1)}/>
+      </>}/>
     {!demo&&(!runtime||!session.nativeRevision&&!session.connectionError)&&<p className="composer-footnote">{runtime?'正在创建会话…':'请在 Windows 版继续此会话'}</p>}
   </div>;
 }

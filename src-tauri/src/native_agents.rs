@@ -96,6 +96,27 @@ impl Run {
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Request {pub id: String, pub kind: String, pub title: String, pub payload: Value, pub source_id: Value}
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ClaudePermissionMode {
+    #[default]
+    #[serde(rename = "default", alias = "manual")]
+    Manual,
+    AcceptEdits,
+    Auto,
+    Plan,
+}
+impl ClaudePermissionMode {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Manual => "default",
+            Self::AcceptEdits => "acceptEdits",
+            Self::Auto => "auto",
+            Self::Plan => "plan",
+        }
+    }
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AgentSession {
@@ -106,6 +127,8 @@ pub struct AgentSession {
     pub effective_model: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub effective_effort: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub claude_permission_mode: Option<ClaudePermissionMode>,
 }
 fn mark_host_exit(session: &mut AgentSession) {
     let mut changed = false;
@@ -223,6 +246,7 @@ pub struct AgentHost {
     model_catalogs: Mutex<HashMap<ModelCatalogKey, ModelCatalogEntry>>,
     workspace_probe_gate: RwLock<()>,
     model_catalog_sink: Mutex<Option<ModelCatalogSink>>,
+    claude_permission_gate: Mutex<()>,
     maintenance: AtomicBool,
 }
 impl AgentHost {
@@ -254,7 +278,7 @@ impl AgentHost {
                 }
             }
         }
-        let host = Arc::new(Self {root, db: Mutex::new(db), sessions: Mutex::new(sessions), runtimes: Mutex::new(HashMap::new()), sink, checkpoints: Mutex::new(HashMap::new()), transcript_sink:Mutex::new(None),tools: Mutex::new(None),model_catalogs:Mutex::new(catalogs),workspace_probe_gate:RwLock::new(()),model_catalog_sink:Mutex::new(None),maintenance:AtomicBool::new(false)});
+        let host = Arc::new(Self {root, db: Mutex::new(db), sessions: Mutex::new(sessions), runtimes: Mutex::new(HashMap::new()), sink, checkpoints: Mutex::new(HashMap::new()), transcript_sink:Mutex::new(None),tools: Mutex::new(None),model_catalogs:Mutex::new(catalogs),workspace_probe_gate:RwLock::new(()),model_catalog_sink:Mutex::new(None),claude_permission_gate:Mutex::new(()),maintenance:AtomicBool::new(false)});
         for session in host.list()? {host.persist(&session)?;}
         let owner=Arc::downgrade(&host);
         std::thread::spawn(move || loop {std::thread::sleep(Duration::from_millis(33));let Some(host)=owner.upgrade() else {break;};host.flush_streams();});
@@ -359,7 +383,7 @@ impl AgentHost {
         if let Ok(existing) = self.session(&id) {if existing.workspace_id == workspace_id && existing.backend == backend {return Ok(existing);} return Err("会话标识已被占用".into());}
         if providers::discover(&backend).is_none() {return Err("未找到所选执行器，请先安装或确认 WSL 中的命令可用。".into());}
         let cwd = self.workspace_cwd(&workspace_id, cwd)?;
-        let session = AgentSession {id: id.clone(), workspace_id, node_id, backend, title: if title.trim().is_empty() {"新的会话".into()} else {title.chars().take(100).collect()}, cwd, source_id: None, created_at: now(), revision: 1, messages: Vec::new(), runs: Vec::new(), requests: Vec::new(), error: None, effective_model: None, effective_effort: None};
+        let session = AgentSession {id: id.clone(), workspace_id, node_id, backend, title: if title.trim().is_empty() {"新的会话".into()} else {title.chars().take(100).collect()}, cwd, source_id: None, created_at: now(), revision: 1, messages: Vec::new(), runs: Vec::new(), requests: Vec::new(), error: None, effective_model: None, effective_effort: None, claude_permission_mode: None};
         {let mut sessions=self.sessions.lock().map_err(|e|e.to_string())?;if self.maintenance.load(Ordering::SeqCst){return Err("正在恢复会话，请稍后重试".into());}self.persist(&session)?;sessions.insert(id,session.clone());}(self.sink)(&session); Ok(session)
     }
     fn workspace_cwd(&self, workspace_id: &str, cwd: Option<String>) -> Result<String> {
@@ -395,7 +419,7 @@ impl AgentHost {
         let _probe = self.workspace_probe_gate.read().map_err(|e| e.to_string())?;
         if self.maintenance.load(Ordering::SeqCst) {return Err("正在恢复会话，请稍后重试".into());}
         let provider = providers::discover(backend).ok_or("未找到本机或 WSL 执行器")?;
-        let (command, _, token) = provider.command(cwd, None, &self.root.join("provider-sessions"), None, true, (None, None))?;
+        let (command, _, token) = provider.command(cwd, None, &self.root.join("provider-sessions"), None, true, (None, None), ClaudePermissionMode::default())?;
         let rpc = Rpc::start(command, backend.clone(), token, None)?;
         let deadline = Instant::now() + Duration::from_secs(15);
         match backend.as_str() {
@@ -489,7 +513,14 @@ impl AgentHost {
         let session = self.session(id)?;
         let provider = providers::discover(&session.backend).ok_or("未找到执行器")?;
         let tools=self.tools.lock().map_err(|e|e.to_string())?.clone().map(|tools|ToolConfig{command:tools.executable.to_string_lossy().into(),args:vec!["--northstar-mcp".into(),tools.root.to_string_lossy().into(),id.into()],definitions:tools.definitions});
-        let (command, planned, token) = provider.command(&session.cwd, session.source_id.as_deref(), &self.root.join("provider-sessions"), tools.as_ref(), false, selection)?;
+        // Serialize launching Claude with mode changes so a new process reads the latest selection.
+        let is_claude = session.backend == "claude";
+        let _permission_guard = is_claude
+            .then(|| self.claude_permission_gate.lock().map_err(|e| e.to_string())).transpose()?;
+        let permission_mode = if is_claude {
+            self.session(id)?.claude_permission_mode.unwrap_or_default()
+        } else {ClaudePermissionMode::default()};
+        let (command, planned, token) = provider.command(&session.cwd, session.source_id.as_deref(), &self.root.join("provider-sessions"), tools.as_ref(), false, selection, permission_mode)?;
         let rpc = Rpc::start(command, session.backend.clone(), token, Some((Arc::downgrade(self), id.to_string(), run_id.to_owned())))?;
         let mut effective_model = None;
         let mut effective_effort = None;
@@ -513,7 +544,7 @@ impl AgentHost {
             },
             _ => return Err("执行器类型无效".into()),
         };
-        let claude_launch = (session.backend == "claude").then(|| source.clone());
+        let claude_launch = is_claude.then(|| source.clone());
         let mut attached = false;
         self.update(id, |session| {
             if rpc.reader.retired.load(Ordering::SeqCst) || session.runs.last().is_none_or(|run| {
@@ -865,6 +896,18 @@ impl AgentHost {
                 s.requests.clear();
             }
         })
+    }
+    pub fn set_claude_permission_mode(&self, id: &str, mode: ClaudePermissionMode) -> Result<AgentSession> {
+        let _guard = self.claude_permission_gate.lock().map_err(|e| e.to_string())?;
+        if self.maintenance.load(Ordering::SeqCst) {return Err("正在恢复会话，请稍后重试".into());}
+        let session = self.session(id)?;
+        if session.backend != "claude" {return Err("仅 Claude Code 会话支持切换授权模式".into());}
+        if session.claude_permission_mode.unwrap_or_default() == mode {return Ok(session);}
+        let runtime = self.runtimes.lock().map_err(|e| e.to_string())?.get(id).cloned();
+        if let Some(rpc) = runtime {
+            rpc.request_with_timeout("set_permission_mode", json!({"mode":mode}), Duration::from_secs(5))?;
+        }
+        self.update(id, |session| session.claude_permission_mode = Some(mode))
     }
     pub fn respond(&self, id: &str, request_id: &str, answer: Value) -> Result<AgentSession> {
         let session = self.session(id)?;
@@ -1218,7 +1261,25 @@ mod tests {
         run.source_turn_id = Some("turn".into());
         AgentSession {id:"s".into(),workspace_id:"w".into(),node_id:None,backend:"codex".into(),title:"test".into(),
             cwd:String::new(),source_id:Some("thread".into()),created_at:0,revision:1,messages:vec![],requests:vec![],
-            error:None,effective_model:None,effective_effort:None,runs:vec![run]}
+            error:None,effective_model:None,effective_effort:None,claude_permission_mode:None,runs:vec![run]}
+    }
+    #[test]
+    fn claude_permission_mode_is_saved_per_session() {
+        let root = std::env::temp_dir().join(format!("draftway-claude-permission-{}", uuid::Uuid::new_v4()));
+        let host = AgentHost::open(root.clone(), Arc::new(|_| {})).unwrap();
+        let mut session = record();
+        host.persist(&session).unwrap();
+        host.sessions.lock().unwrap().insert(session.id.clone(), session.clone());
+        assert!(host.set_claude_permission_mode(&session.id, ClaudePermissionMode::Auto).is_err());
+        session.backend = "claude".into();
+        session.id = "claude".into();
+        host.persist(&session).unwrap();
+        host.sessions.lock().unwrap().insert(session.id.clone(), session);
+        host.set_claude_permission_mode("claude", ClaudePermissionMode::AcceptEdits).unwrap();
+        drop(host);
+        let reopened = AgentHost::open(root, Arc::new(|_| {})).unwrap();
+        assert_eq!(reopened.session("claude").unwrap().claude_permission_mode, Some(ClaudePermissionMode::AcceptEdits));
+        assert_eq!(reopened.session("s").unwrap().claude_permission_mode, None);
     }
     #[test]
     fn steer_targets_only_the_requested_active_turn() {

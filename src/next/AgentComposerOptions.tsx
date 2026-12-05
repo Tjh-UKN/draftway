@@ -1,6 +1,7 @@
 import {Check, ChevronDown, Search} from 'lucide-react';
 import {useId,useLayoutEffect,useRef,useState} from 'react';
 import type {AgentModelOptions} from './NativeAgents';
+import type {ClaudePermissionMode} from './core';
 import './agent-composer-options.css';
 
 export interface AgentComposerOptionsProps {
@@ -58,9 +59,24 @@ export function AgentComposerOptions({provider, options, error, model, effort, e
   </div>;
 }
 
-function OptionPill({label,value,summary,choices,disabled,search,onSelect}:{
-  label:string;value?:string;summary:string;choices:{value:string;label:string;description?:string}[];
-  disabled:boolean;search?:boolean;onSelect:(value:string)=>void;
+const claudePermissionOptions: {value: ClaudePermissionMode; label: string; description: string}[] = [
+  {value: 'default', label: '手动授权', description: '需要权限时逐次询问。'},
+  {value: 'acceptEdits', label: '自动批准编辑', description: '自动批准工作目录内的常规文件操作，其他操作按需询问。'},
+  {value: 'auto', label: '自动审核', description: '由 Claude 审核工具操作，需模型和账号支持。'},
+  {value: 'plan', label: '计划模式', description: '先查看工作区并提出计划。'},
+];
+
+export function ClaudePermissionPicker({mode = 'default', pending, disabled, onSelect}: {
+  mode?: ClaudePermissionMode; pending: boolean; disabled: boolean; onSelect: (mode: ClaudePermissionMode) => void;
+}) {
+  const summary = claudePermissionOptions.find(option => option.value === mode)?.label ?? '手动授权';
+  return <OptionPill label="授权模式" value={mode} summary={pending ? '切换中…' : summary}
+    choices={claudePermissionOptions} disabled={disabled || pending} onSelect={onSelect}/>;
+}
+
+function OptionPill<T extends string>({label,value,summary,choices,disabled,search,onSelect}:{
+  label:string;value?:T;summary:string;choices:{value:T;label:string;description?:string}[];
+  disabled:boolean;search?:boolean;onSelect:(value:T)=>void;
 }){
   const id=useId();
   const root=useRef<HTMLDivElement>(null);
@@ -80,7 +96,7 @@ function OptionPill({label,value,summary,choices,disabled,search,onSelect}:{
     document.addEventListener('pointerdown',outside,true);
     return()=>document.removeEventListener('pointerdown',outside,true);
   },[shown]);
-  function select(next:string){
+  function select(next:T){
     setOpen(false);
     onSelect(next);
     anchor.current?.focus();

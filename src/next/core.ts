@@ -28,6 +28,7 @@ export interface Workspace extends Space {
   materialRoots?: {name: string; path: string}[];
 }
 export interface Message {id: string; role: 'user' | 'assistant'; text: string; at: number; files?: ChatFile[]}
+export type ClaudePermissionMode = 'default' | 'acceptEdits' | 'auto' | 'plan';
 export interface AgentSession {
   id: string; workspaceId: string; nodeId: string | null; integrationId: string;
   title: string; messages: Message[]; draft: string; unread: boolean; createdAt: number;
@@ -36,6 +37,7 @@ export interface AgentSession {
   cwd?: string; sourceId?: string | null; nativeRevision?: number; requests?: AgentRequest[]; connectionError?: string;
   selectedModel?: string; selectedEffort?: string;
   effectiveModel?: string; effectiveEffort?: string;
+  claudePermissionMode?: ClaudePermissionMode;
   queuedMessages?: QueuedMessage[]; queuePaused?: boolean;
 }
 export interface AgentRequest {id: string; kind: string; title: string; payload: Record<string, unknown>; sourceId: unknown}
@@ -362,6 +364,7 @@ export function parseWorkbench(value: unknown): WorkbenchState {
     const legacy = session as AgentSession & {codexModel?: string; codexEffort?: string};
     const modelOptions = [session.selectedModel, session.selectedEffort, session.effectiveModel, session.effectiveEffort, legacy.codexModel, legacy.codexEffort];
     if (modelOptions.some(option => option !== undefined && (typeof option !== 'string' || !option.trim() || option.length > 256))) return fail();
+    if (session.claudePermissionMode !== undefined && !['default', 'acceptEdits', 'auto', 'plan'].includes(session.claudePermissionMode)) return fail();
     if (legacy.codexModel !== undefined) {
       session.selectedModel ??= legacy.codexModel;
       delete legacy.codexModel;

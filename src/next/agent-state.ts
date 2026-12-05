@@ -10,6 +10,7 @@ export interface NativeSession {
   runs: (Pick<Run, 'id' | 'state' | 'startedAt' | 'phase' | 'activity'> & {finishedAt: number | null; error: string | null; cancelRequested?: boolean; context?: string | null})[];
   requests: AgentRequest[]; error: string | null;
   effectiveModel?: string | null; effectiveEffort?: string | null;
+  claudePermissionMode?: AgentSession['claudePermissionMode'];
 }
 export function beginNativeSend(state: WorkbenchState, id: string, runId: string, text: string, at: number,
   retry = false, files: ChatFile[] = [], queued = false, continuation = false): WorkbenchState {
@@ -62,6 +63,7 @@ export function mergeNativeSession(state: WorkbenchState, native: NativeSession,
   const session: AgentSession = {...old, id: native.id, workspaceId: native.workspaceId, nodeId, agentId: native.backend, integrationId: native.backend, title: native.title, messages: reuseMessages(old?.messages||[],messages), draft: old?.draft || '', createdAt: native.createdAt, unread: !visible && (!!changed.length || !!old?.unread), cwd: native.cwd, sourceId: native.sourceId, nativeRevision: native.revision, requests: native.requests, connectionError: native.error || undefined};
   session.effectiveModel = native.effectiveModel ?? undefined;
   session.effectiveEffort = native.effectiveEffort ?? undefined;
+  session.claudePermissionMode = native.claudePermissionMode;
   session.queuedMessages = old?.queuedMessages?.filter(item => !nativeRunIds.has(item.id) && !steeredIds?.has(item.id));
   const latest = native.runs.at(-1);
   if (latest && ['failed','cancelled','interrupted'].includes(latest.state) &&

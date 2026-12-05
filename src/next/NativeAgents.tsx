@@ -5,7 +5,7 @@ import {invoke, isTauri} from '@tauri-apps/api/core';
 import {listen} from '@tauri-apps/api/event';
 import {open as openDialog} from '@tauri-apps/plugin-dialog';
 import {beginNativeSend,mergeNativeSession,rejectNativeSend, type NativeSession} from './agent-state';
-import type {WorkbenchState} from './core';
+import type {ClaudePermissionMode, WorkbenchState} from './core';
 import type {ChangeState} from './Sessions';
 import {agentNames} from './integrations';
 import {SessionTranscripts,type TranscriptFrame} from './session-transcript';
@@ -32,6 +32,7 @@ export interface AgentRuntime {
   backendScan: BackendScan;
   refreshBackends: () => Promise<void>;
   modelOptions: (id: string) => Promise<AgentModelOptions>;
+  setClaudePermissionMode: (id: string, mode: ClaudePermissionMode) => Promise<void>;
   prefetchModelOptions: (backend: string, workspaceId: string, cwd?: string, signal?: AbortSignal) => Promise<void>;
   transcripts?:SessionTranscripts;
   create: (args: {id: string; workspaceId: string; nodeId: string | null; backend: string; title: string; cwd?: string}) => void;
@@ -131,6 +132,16 @@ export function useNativeAgents(_state: WorkbenchState, change: ChangeState, ena
     },
     async rename(id, title) {
       accept(await invoke<NativeSession>('agent_rename', {id, title}));
+    },
+    async setClaudePermissionMode(id, mode) {
+      if (pendingSends.current.has(id)) throw Error('请等当前操作完成后再切换授权模式');
+      pendingSends.current.add(id);
+      try {
+        accept(await invoke<NativeSession>('agent_set_claude_permission_mode', {id, mode}));
+      } finally {
+        pendingSends.current.delete(id);
+        if (alive.current) setSendSettled(count => count + 1);
+      }
     },
     send(session, request) {
       const text = request?.text ?? session.draft;

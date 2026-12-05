@@ -1,4 +1,5 @@
-use super::{feedback, AgentSession, Message, Request, Result, RunPhase, ToolConfig, now};
+use super::{feedback, AgentSession, ClaudePermissionMode, Message, Request, Result, RunPhase, ToolConfig, now};
+use serde::Deserialize;
 use serde_json::{json, Value};
 use std::{io::{Read, Write}, path::{Path, PathBuf}, process::{Command, Stdio}, time::{Duration, Instant}};
 
@@ -166,7 +167,7 @@ impl Provider {
         let bytes = timed_output_with_input(command, Some(serde_json::to_vec(&inventory).ok()?), 5)?;
         serde_json::from_slice(bytes.split(|&byte| byte == b'\n').rfind(|line| line.starts_with(b"["))?).ok()
     }
-    pub fn command(&self, cwd: &str, source: Option<&str>, session_root: &Path, tools: Option<&ToolConfig>, probe: bool, (model, effort): (Option<&str>, Option<&str>)) -> Result<(Command, Option<String>, Option<String>)> {
+    pub fn command(&self, cwd: &str, source: Option<&str>, session_root: &Path, tools: Option<&ToolConfig>, probe: bool, (model, effort): (Option<&str>, Option<&str>), permission_mode: ClaudePermissionMode) -> Result<(Command, Option<String>, Option<String>)> {
         let mut args: Vec<String> = Vec::new(); let mut planned = None;
         let pi_file = (self.backend == "pi" && !probe).then(|| source.map(String::from)
             .unwrap_or_else(|| session_root.join(format!("{}.jsonl", uuid::Uuid::new_v4())).to_string_lossy().into_owned()));
@@ -196,7 +197,7 @@ impl Provider {
         match self.backend.as_str() {
             "codex" => args.extend(["app-server", "--listen", "stdio://"].map(String::from)),
             "claude" => {
-                args.extend(["--print", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--include-partial-messages", "--permission-mode", "manual", "--permission-prompts", "host"].map(String::from));
+                args.extend(["--print", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--include-partial-messages", "--permission-mode", permission_mode.as_str(), "--permission-prompts", "host"].map(String::from));
                 if !probe {
                     // Host mode permits prompts; the stdio transport delivers can_use_tool to Draftway.
                     args.extend(["--replay-user-messages", "--permission-prompt-tool", "stdio"].map(String::from));
@@ -338,12 +339,18 @@ pub fn relevant(backend: &str, value: &Value) -> bool {
 pub fn apply_event(session: &mut AgentSession, value: &Value) {
     if session.backend == "claude" {
         let event = value["type"].as_str().unwrap_or("");
+        if value["session_id"].as_str().is_some_and(|incoming| session.source_id.as_deref().is_some_and(|own| own != incoming)) {
+            return;
+        }
+        // Claude reports the actual mode on startup and when it changes it itself.
+        if event == "system" && matches!(value["subtype"].as_str(), Some("init" | "status")) {
+            if let Ok(mode) = ClaudePermissionMode::deserialize(&value["permissionMode"]) {
+                session.claude_permission_mode = Some(mode);
+            }
+        }
         if session.runs.last().is_none_or(|run| !["running", "needs_input"].contains(&run.state.as_str())
             || (run.cancel_requested && event != "result"))
         {
-            return;
-        }
-        if value["session_id"].as_str().is_some_and(|incoming| session.source_id.as_deref().is_some_and(|own| own != incoming)) {
             return;
         }
         match event {
@@ -486,9 +493,11 @@ mod tests {
         let provider = Provider {backend:"claude".into(),program:"claude".into(),wsl:false,prefix:vec![],wsl_distro:None};
         let cwd = std::env::current_dir().unwrap();
         for probe in [false, true] {
-            let (command, _, _) = provider.command(&cwd.to_string_lossy(), None, &cwd, None, probe, (None, None)).unwrap();
+            let mode = if probe {ClaudePermissionMode::Manual} else {ClaudePermissionMode::AcceptEdits};
+            let (command, _, _) = provider.command(&cwd.to_string_lossy(), None, &cwd, None, probe, (None, None), mode).unwrap();
             let arguments: Vec<_> = command.get_args().map(|argument|argument.to_string_lossy()).collect();
             assert!(arguments.windows(2).any(|pair| pair == ["--permission-prompts","host"]));
+            assert!(arguments.windows(2).any(|pair| pair == ["--permission-mode", mode.as_str()]));
             assert_eq!(arguments.windows(2).any(|pair| pair == ["--permission-prompt-tool","stdio"]), !probe);
         }
     }
@@ -592,6 +601,8 @@ mod tests {
     #[test]
     fn provider_permission_requests_wait_for_an_explicit_reply() {
         let mut s = session("claude"); apply_event(&mut s, &json!({"type":"control_request","request_id":"q","request":{"subtype":"can_use_tool","tool_name":"Bash","input":{"command":"test"}}}));
+        apply_event(&mut s, &json!({"type":"system","subtype":"status","permissionMode":"acceptEdits"}));
+        assert_eq!(s.claude_permission_mode, Some(ClaudePermissionMode::AcceptEdits));
         assert_eq!(s.runs[0].state,"needs_input"); let denied = response("claude", &s.requests[0], json!({"decision":"decline"})).unwrap(); assert_eq!(denied["response"]["response"]["behavior"],"deny");
         let mut pi = session("pi"); apply_event(&mut pi, &json!({"type":"extension_ui_request","id":"p","method":"confirm","title":"Continue?"}));
         assert_eq!(response("pi", &pi.requests[0], json!({"decision":"accept"})).unwrap()["confirmed"],true);
