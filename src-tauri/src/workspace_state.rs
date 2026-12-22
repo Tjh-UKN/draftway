@@ -5,7 +5,7 @@ use std::collections::HashSet;
 
 pub fn validate(value: &Value) -> Result<()> {
     if value["version"] != 2 {return Err("工作区数据版本不兼容，原始内容已保留。".into());}
-    let spaces = value["spaces"].as_array().filter(|items| !items.is_empty() && items.len() <= 20).ok_or("工作区列表无效")?;
+    let spaces = value["spaces"].as_array().filter(|items| !items.is_empty()).ok_or("工作区列表无效")?;
     let mut ids = HashSet::new();
     for space in spaces {
         let id = space["id"].as_str().filter(|id| !id.is_empty() && id.len() <= 100).ok_or("工作区标识无效")?;
@@ -34,6 +34,21 @@ pub fn save(store: &Store, value: &Value) -> Result<()> {
 mod tests {
     use super::*;
     use serde_json::json;
+    #[test]
+    fn more_than_twenty_workspaces_survive_reopening_the_database() {
+        let dir = std::env::temp_dir().join(format!("northstar-spaces-{}", uuid::Uuid::new_v4()));
+        let store = Store::open(dir.clone()).unwrap();
+        let spaces: Vec<_> = (1..=21).map(|i| json!({
+            "id": format!("w{i}"), "name": format!("Workspace {i}"),
+            "nodes": [{"id": format!("n{i}")}], "dock": {}
+        })).collect();
+        let snapshot = json!({"version": 2, "activeId": "w21", "spaces": spaces,
+            "sessions": [], "runs": [], "artifacts": [], "notices": []});
+        save(&store, &snapshot).unwrap();
+        drop(store);
+        let reopened = Store::open(dir).unwrap();
+        assert_eq!(load(&reopened).unwrap(), Some(snapshot));
+    }
     #[test]
     fn primitive_migration_keeps_the_original_snapshot_in_the_same_transaction() {
         let root=std::env::temp_dir().join(format!("northstar-migration-backup-{}",uuid::Uuid::new_v4()));let store=Store::open(root).unwrap();

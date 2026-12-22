@@ -2,9 +2,9 @@ use std::{process::{Child, Command, Stdio}, sync::{Arc, Mutex, atomic::{AtomicBo
 
 #[derive(Clone)]
 pub struct GroupTracker {inner: Arc<GroupState>}
-struct GroupState {token: Option<String>, process: Mutex<Option<(String, String, u32)>>, stopped: AtomicBool}
+struct GroupState {token: Option<String>, process: Mutex<Option<(String, String, u32)>>, stopped: AtomicBool, graceful: bool}
 impl GroupTracker {
-    pub fn new(token: Option<String>) -> Self {Self {inner: Arc::new(GroupState {token, process: Mutex::new(None), stopped: AtomicBool::new(false)})}}
+    pub fn new(token: Option<String>, graceful: bool) -> Self {Self {inner: Arc::new(GroupState {token, process: Mutex::new(None), stopped: AtomicBool::new(false), graceful})}}
     pub fn observe(&self, line: &str) {
         let Some(raw) = line.strip_prefix("__NORTHSTAR_PROCESS__:") else {return;};
         let values: Vec<_> = raw.split(':').collect();
@@ -21,17 +21,28 @@ impl GroupTracker {
         let Some(token) = &self.inner.token else {return;};
         let Some((distro, user, pid)) = self.inner.process.lock().unwrap().clone() else {return;};
         // Verify the per-launch token before killing the owned Linux process group.
-        let script = r#"if [ -r "/proc/$1/environ" ] && tr '\000' '\n' < "/proc/$1/environ" | grep -Fxq "NORTHSTAR_SESSION_TOKEN=$2"; then kill -KILL -- "-$1"; fi"#;
+        let script = r#"
+owned() { [ -r "/proc/$1/environ" ] && tr '\000' '\n' < "/proc/$1/environ" | grep -Fxq "NORTHSTAR_SESSION_TOKEN=$2"; }
+if ! owned "$1" "$2"; then exit 0; fi
+if [ "$3" = graceful ]; then
+    # pi-web handles TERM by cleaning up its temporary bridge and browser session.
+    kill -TERM -- "-$1" || exit 0
+    deadline=$((SECONDS + 10))
+    while owned "$1" "$2" && (( SECONDS < deadline )); do sleep 0.1; done
+fi
+if owned "$1" "$2"; then kill -KILL -- "-$1"; fi
+"#;
+        let (mode, timeout) = if self.inner.graceful {("graceful", 13)} else {("force", 3)};
         let mut command = Command::new("wsl.exe");
-        command.args(["-d", &distro, "--user", &user, "--exec", "/bin/bash", "-c", script, "northstar-cleanup", &pid.to_string(), token]).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+        command.args(["-d", &distro, "--user", &user, "--exec", "/bin/bash", "-c", script, "northstar-cleanup", &pid.to_string(), token, mode]).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
         #[cfg(windows)] {use std::os::windows::process::CommandExt; command.creation_flags(0x08000000);}
-        if let Ok(mut child) = command.spawn() {let start = Instant::now(); while child.try_wait().ok().flatten().is_none() {if start.elapsed() > Duration::from_secs(3) {let _ = child.kill(); break;} std::thread::sleep(Duration::from_millis(30));} let _ = child.wait();}
+        if let Ok(mut child) = command.spawn() {let start = Instant::now(); while child.try_wait().ok().flatten().is_none() {if start.elapsed() > Duration::from_secs(timeout) {let _ = child.kill(); break;} std::thread::sleep(Duration::from_millis(30));} let _ = child.wait();}
     }
 }
 
 pub struct Ownership {#[cfg(windows)] job: isize, pub group: GroupTracker}
 impl Ownership {
-    pub fn attach(child: &Child, token: Option<String>) -> Result<Self, String> {
+    pub fn attach(child: &Child, token: Option<String>, graceful: bool) -> Result<Self, String> {
         #[cfg(windows)] {
             use std::os::windows::io::AsRawHandle;
             use windows::Win32::{Foundation::{CloseHandle, HANDLE}, System::JobObjects::{AssignProcessToJobObject, CreateJobObjectW, SetInformationJobObject, JobObjectExtendedLimitInformation, JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE}};
@@ -40,13 +51,13 @@ impl Ownership {
                 let mut info = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default(); info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
                 let result = SetInformationJobObject(job, JobObjectExtendedLimitInformation, &info as *const _ as *const _, std::mem::size_of_val(&info) as u32).and_then(|_| AssignProcessToJobObject(job, HANDLE(child.as_raw_handle())));
                 if let Err(error) = result {let _ = CloseHandle(job); return Err(format!("无法托管执行器进程：{error}"));}
-                return Ok(Self {job: job.0 as isize, group: GroupTracker::new(token)});
+                return Ok(Self {job: job.0 as isize, group: GroupTracker::new(token, graceful)});
             }
         }
-        #[cfg(not(windows))] {let _ = child; Ok(Self {group: GroupTracker::new(token)})}
+        #[cfg(not(windows))] {let _ = child; Ok(Self {group: GroupTracker::new(token, graceful)})}
     }
     #[cfg(test)]
-    pub fn empty() -> Self {Self {#[cfg(windows)] job: 0, group: GroupTracker::new(None)}}
+    pub fn empty() -> Self {Self {#[cfg(windows)] job: 0, group: GroupTracker::new(None, false)}}
 }
 impl Drop for Ownership {
     fn drop(&mut self) {
@@ -59,7 +70,7 @@ mod tests {
     use super::*;
     #[test]
     fn ignores_unrelated_or_malformed_process_markers_and_uses_only_first_owner() {
-        let tracker = GroupTracker::new(None);
+        let tracker = GroupTracker::new(None, false);
         for line in ["hello", "__NORTHSTAR_PROCESS__:Ubuntu:developer:-1", "__NORTHSTAR_PROCESS__:Ubuntu:developer:1", "__NORTHSTAR_PROCESS__:Ubuntu:developer:1;bad"] {tracker.observe(line);}
         assert!(tracker.inner.process.lock().unwrap().is_none());
         tracker.observe("__NORTHSTAR_PROCESS__:Ubuntu:developer:123"); tracker.observe("__NORTHSTAR_PROCESS__:Ubuntu:developer:456"); assert_eq!(tracker.inner.process.lock().unwrap().as_ref().unwrap().2,123);

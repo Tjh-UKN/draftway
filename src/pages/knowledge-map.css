@@ -48,6 +48,26 @@
 .kg-map-editor .graph-node-details{position:absolute;right:-9px;bottom:-9px;width:20px;height:20px;display:grid;place-items:center;border:1px solid var(--app-divider,#ddd);border-radius:50%;background:var(--app-panel,#fff);color:var(--app-muted,#777);opacity:0}
 .kg-map-editor .graph-node:hover .graph-node-details,.kg-map-editor .graph-node:focus-within .graph-node-details,.kg-map-editor .graph-node.selected .graph-node-details{opacity:1}
 .kg-map-editor .graph-node .node-session-count{cursor:pointer}
+.kg-map-editor .graph-node-completion {
+  position: absolute;
+  top: -11px;
+  right: 8px;
+  display: grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  border: 1px solid var(--app-divider);
+  border-radius: 5px;
+  background: var(--app-panel);
+  color: var(--app-muted);
+  opacity: 0;
+  pointer-events: none;
+}
+.kg-map-editor .graph-node-completion:hover { background: var(--app-hover); }
+.kg-map-editor .graph-node:is(:hover, :focus-within, .selected) .graph-node-completion {
+  opacity: 1;
+  pointer-events: auto;
+}
 .kg-map-editor .workspace-graph .map-node-input{resize:none;max-height:190px;font-family:inherit;font-size:14px;line-height:1.55}
 .kg-map-editor .graph-node:has(.editing){z-index:5}
 .kg-map-editor .workspace-graph .graph-node-content{cursor:pointer}

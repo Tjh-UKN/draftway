@@ -1,0 +1,169 @@
+.shell-dialog.tree-review {
+  width: min(1060px, calc(100vw - 48px));
+  height: min(804px, calc(100dvh - 54px));
+  max-height: calc(100dvh - 32px);
+  padding: 16px 20px;
+  font-size: 12px;
+}
+.shell-dialog.tree-review[open] {display: flex; flex-direction: column}
+.tree-review > :not(.tree-inspector) {flex-shrink: 0}
+.tree-review .tree-summary, .tree-review .tree-controls, .tree-review .tree-controls [role="status"] {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+}
+.tree-review .tree-summary {color: var(--app-muted); white-space: nowrap}
+.tree-review .tree-summary strong {
+  min-width: 0;
+  max-width: 42%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--app-text);
+  margin-right: 10px;
+}
+.tree-review .tree-summary > button {margin-left: auto; flex-shrink: 0}
+.tree-review code, .tree-review pre {font-family: Consolas, "Cascadia Code", monospace}
+.tree-review .tree-paths {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 4px 12px;
+  margin: 8px 0 12px;
+}
+.tree-review .tree-paths dt, .tree-review .tree-controls [role="status"] {color: var(--app-muted)}
+.tree-review .tree-paths dd, .tree-review .tree-peers div > span:first-child,
+.tree-review .tree-peers div > button,
+.tree-review .tree-file, .tree-review .tree-inspector nav button span {
+  margin: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.tree-review .tree-peers {
+  margin: 0 0 12px;
+  color: var(--app-muted);
+  max-height: 104px;
+  overflow: auto;
+}
+.tree-review .tree-peers summary {cursor: pointer; width: fit-content; outline-offset: -1px}
+.tree-review .tree-peers div {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 80px 120px;
+  align-items: center;
+  gap: 12px;
+  padding: 4px 14px;
+}
+.tree-review .tree-peers div > button {
+  display: block;
+  padding: 0;
+  min-width: 0;
+  text-align: left;
+  color: var(--app-accent);
+  font-size: inherit;
+}
+.tree-review .tree-peers div > button:hover {text-decoration: underline}
+.tree-review .tree-inspector {
+  flex: 1 1 auto;
+  min-height: 182px;
+  display: grid;
+  grid-template-columns: minmax(212px, 30%) minmax(0, 1fr);
+  border: 1px solid var(--app-line);
+  overflow: hidden;
+  border-radius: 8px;
+}
+.tree-review .tree-inspector nav {
+  overflow: auto;
+  padding: 0 6px 6px;
+  border-right: 1px solid var(--app-line);
+}
+.tree-review .tree-select, .tree-review .tree-file {
+  padding: 8px 12px;
+  height: 36px;
+  border-bottom: 1px solid var(--app-line);
+  background: var(--app-raised);
+}
+.tree-review .tree-select {
+  display: flex;
+  align-items: center;
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  margin: 0 -6px 6px;
+  gap: 9px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.tree-review .tree-select span:last-child {margin-left: auto; color: var(--app-muted); font-variant-numeric: tabular-nums}
+.shell-dialog.tree-review .tree-inspector input[type="checkbox"] {
+  width: 14px;
+  height: 14px;
+  flex-shrink: 0;
+  margin: 0;
+  padding: 0;
+  cursor: pointer;
+  accent-color: var(--app-accent);
+}
+.shell-dialog.tree-review .tree-inspector input:disabled {cursor: default}
+.tree-review .tree-choice {
+  display: grid;
+  grid-template-columns: 26px minmax(0, 1fr);
+  scroll-margin-top: 38px;
+}
+.tree-review .tree-choice label {display: grid; place-items: center; cursor: pointer}
+.tree-review .tree-inspector nav button {
+  display: flex;
+  width: 100%;
+  padding: 7px;
+  text-align: left;
+  border-radius: 5px;
+  align-items: center;
+  gap: 7px;
+  outline-offset: -2px;
+}
+.tree-review .tree-inspector nav button:hover {background: var(--app-hover)}
+.tree-review .tree-inspector nav button[aria-current] {background: var(--app-accent-soft); color: var(--app-accent)}
+.tree-review .tree-inspector nav code {min-width: 15px; font-size: 11px; color: var(--app-muted)}
+.tree-review .tree-inspector nav svg {flex-shrink: 0; margin-left: auto; color: var(--app-warning)}
+.tree-review .tree-content {display: flex; flex-direction: column; min-height: 0; overflow: auto}
+.tree-review .tree-content > :not(pre) {flex-shrink: 0}
+.tree-review .tree-content pre {
+  flex: 1;
+  min-height: 110px;
+  margin: 0;
+  padding: 6px 0;
+  tab-size: 4;
+  line-height: 1.65;
+  font-size: 12px;
+  overflow: auto;
+}
+.tree-review .tree-content pre span {display: block; min-width: 100%; width: max-content; padding: 0 12px}
+.tree-review .tree-content pre span[data-kind="meta"] {color: var(--app-info); background: var(--app-info-bg)}
+.tree-review .tree-content pre span[data-kind="add"] {color: var(--app-success); background: var(--app-success-bg)}
+.tree-review .tree-content pre span[data-kind="remove"] {color: var(--app-danger); background: var(--app-danger-bg)}
+.tree-review .tree-empty {margin: auto; color: var(--app-muted)}
+.tree-review .tree-notes {max-height: 148px; overflow: auto; color: var(--app-muted)}
+.tree-review .tree-notes p {margin: 7px 0 0; overflow-wrap: anywhere}
+.tree-review .tree-error, .tree-review .tree-warning {
+  margin: 0;
+  padding: 7px 10px;
+  color: var(--app-danger);
+  background: var(--app-danger-bg);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.tree-review .tree-warning {color: var(--app-warning); background: var(--app-warning-bg)}
+.tree-review .tree-warning code {display: block; margin-top: 4px}
+.tree-review .tree-confirm {margin-top: 8px}
+.tree-review .tree-controls {margin-top: 14px; justify-content: flex-end}
+.tree-review .tree-controls .danger-text {margin-right: auto; color: var(--app-danger)}
+@media (max-height: 740px) {
+  .shell-dialog.tree-review {padding: 12px 16px}
+  .shell-dialog.tree-review > header {margin-bottom: 8px}
+  .tree-review .tree-paths {margin: 5px 0 7px; row-gap: 1px}
+  .tree-review .tree-peers {margin-bottom: 7px; max-height: 76px}
+  .tree-review .tree-notes {max-height: 78px}
+  .tree-review .tree-inspector {min-height: 128px}
+  .tree-review .tree-content pre {min-height: 54px}
+  .tree-review .tree-controls {margin-top: 8px}
+}

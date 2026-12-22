@@ -15,6 +15,9 @@ export interface TabGroup {kind: 'group'; id: string; tabs: string[]; activeId: 
 export interface Split {kind: 'split'; id: string; axis: 'row' | 'column'; ratio: number; children: [DockNode, DockNode]}
 export type DockNode = TabGroup | Split;
 export interface DockState {root: DockNode; tabs: DockTab[]; activeGroupId: string; recent: string[]}
+type RestorableDock = Omit<DockState, 'tabs'> & {
+  tabs: (DockTab | {id: 'tool:rsi'; kind: 'tool'; toolId: 'rsi'; title: string})[];
+};
 export type Edge = 'left' | 'right' | 'top' | 'bottom';
 export function repairBrowserIds(dock:DockState,used:Set<string>,uid:()=>string=()=>crypto.randomUUID()):DockState {
   const replacements=new Map<string,string>();for(const tab of dock.tabs)if(tab.kind==='browser'){let id=tab.id;if(!/^[a-z\d_-]{1,80}$/i.test(id)||used.has(id)){id=uid();replacements.set(tab.id,id);}used.add(id);}
@@ -118,9 +121,11 @@ export function browserUrl(input: string): string | null {
     return ['http:', 'https:'].includes(url.protocol) && !url.username && !url.password ? url.href : null;
   } catch {return null;}
 }
-export function validateDock(value: unknown, sessionIds: string[], restoreRetired = false): asserts value is DockState {
+export function validateDock(value: unknown, sessionIds: string[]): asserts value is DockState;
+export function validateDock(value: unknown, sessionIds: string[], restoreRetired: true): asserts value is RestorableDock;
+export function validateDock(value: unknown, sessionIds: string[], restoreRetired = false): asserts value is RestorableDock {
   const fail = () => {throw new Error('分区数据无效，原始内容已保留。');};
-  const dock = value as DockState;
+  const dock = value as RestorableDock;
   if (!dock || !Array.isArray(dock.tabs) || !Array.isArray(dock.recent) || !dock.root) return fail();
   const ids = new Set<string>(); const placed: string[] = []; const groupIds: string[] = [];
   function walk(node: DockNode, depth: number) {
@@ -138,6 +143,7 @@ export function validateDock(value: unknown, sessionIds: string[], restoreRetire
     if (!tab || typeof tab.id !== 'string' || !tab.id || !placed.includes(tab.id) || typeof tab.title !== 'string') return fail();
     if (tab.kind === 'map') {if ((tab.id !== 'workspace' || tab.graph !== undefined) && !validGraph(tab.graph)) return fail();}
     else if (tab.kind === 'events') {if (!tab.id) return fail();}
+    else if (tab.kind === 'tool') {if (!restoreRetired || tab.toolId !== 'rsi' || tab.id !== 'tool:rsi') return fail();}
     else if (tab.kind === 'session') {if (tab.id !== tab.sessionId || !sessionIds.includes(tab.sessionId)) return fail();}
     else if (tab.kind === 'browser') {if (typeof tab.url !== 'string' || browserUrl(tab.url) === null) return fail();if(tab.localFile&&(tab.url!==''||typeof tab.localFile.workspaceId!=='string'||!/^[a-z\d_-]{1,100}$/i.test(tab.localFile.workspaceId)||typeof tab.localFile.path!=='string'||!localPath(tab.localFile.path)||!/\.html?$/i.test(tab.localFile.path)))return fail();}
     else if (tab.kind === 'review') {if (!Array.isArray(tab.files) || tab.files.length > 2 || tab.files.some(f => !f || typeof f.name !== 'string' || typeof f.text !== 'string' || f.text.length > 262144)) return fail();}
@@ -151,8 +157,13 @@ export function validateDock(value: unknown, sessionIds: string[], restoreRetire
 
 const retiredBusinessPage = (page: unknown) => page === 'health' || page === 'journal';
 
-export function restoreDockWithRetiredTabs(dock: DockState, sessionIds: string[]): DockState {
+export function restoreDockWithRetiredTabs(dock: unknown, sessionIds: string[]): DockState {
   validateDock(dock, sessionIds, true);
-  return dock.tabs.reduce((restored, tab) =>
-    tab.kind === 'business' && retiredBusinessPage(tab.page) ? closeDockTab(restored, tab.id) : restored, dock);
+  const tabs = dock.tabs.filter(tab => tab.kind !== 'tool');
+  return dock.tabs.reduce<DockState>((restored, tab) => {
+    if (tab.kind === 'tool' || (tab.kind === 'business' && retiredBusinessPage(tab.page))) {
+      return closeDockTab(restored, tab.id);
+    }
+    return restored;
+  }, {...dock, tabs});
 }

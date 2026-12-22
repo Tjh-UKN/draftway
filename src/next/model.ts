@@ -1,12 +1,30 @@
 import {nodeMaterialLimit, parseMaterialTarget, validMaterial, type NodeMaterial} from './material-target';
 import {boundedText} from './text';
+import {validateReferences, type ResultReference} from './reference-model';
 export type NodeKind = 'root' | 'idea' | 'analysis' | 'event' | 'document' | 'code' | 'artifact';
 export interface NodeUpdate {id: string; text: string; at: number; sessionId?: string}
+export interface Decision {
+  id: string;
+  text: string;
+  reason: string;
+  at: number;
+  evidence?: {
+    nodeId: string; title: string; body: string;
+    referenceId?: string; workspaceId?: string; workspaceName?: string; excerpt?: boolean;
+  };
+  fromId?: string;
+}
+export const decisionTextLimit = 500;
+export const decisionReasonLimit = 2000;
+export const decisionEvidenceLimit = 1_000_000;
 export type ViewKind = 'map' | 'events' | 'notes' | 'web';
 export interface MindNode {
   id: string; parentId: string | null; side: -1 | 1; kind: NodeKind;
-  title: string; body: string; progress: number; due: string; task?: boolean;
+  title: string; body: string; progress: number; due: string; task?: boolean; status?: 'completed';
   materials?: NodeMaterial[]; updates?: NodeUpdate[]; sourceArtifactId?: string;
+  sourceMessage?: {sessionId: string; messageId: string; at: number; excerpt?: string};
+  decisions?: Decision[];
+  references?: ResultReference[];
 }
 export interface Space {
   id: string; name: string; intent: string; symbol: 'star' | 'code' | 'book';
@@ -142,9 +160,51 @@ export function newSpace(name: string, preset: 'blank' | 'project' | 'web'): Spa
   return {id, name, symbol: preset === 'web' ? 'code' : 'star', intent: '从一个想法开始。', components: preset === 'web' ? ['web', 'events'] : ['map', 'events', 'notes'], website: '', notes: '', nodes: preset === 'project' ? [root, node(crypto.randomUUID(), root.id, '想清楚', -1), node(crypto.randomUUID(), root.id, '做出来', 1)] : [root]};
 }
 
+export function sameEvidence(a: Decision['evidence'], b: Decision['evidence']): boolean {
+  return a?.nodeId === b?.nodeId && a?.title === b?.title && a?.body === b?.body &&
+    a?.referenceId === b?.referenceId && a?.workspaceId === b?.workspaceId && a?.workspaceName === b?.workspaceName &&
+    a?.excerpt === b?.excerpt;
+}
+
+// History is ordered by confirmation, even after clock changes. Evidence is a
+// snapshot and remains readable when the original node is deleted or renamed.
+export function validateDecisions(history: Decision[], ownerId: string) {
+  if (!Array.isArray(history)) throw Error('判断记录格式无效。');
+  const seen = new Map<string, Decision>();
+  const validText = (value: string) => typeof value === 'string' && !!value.trim() && !/\p{Surrogate}/u.test(value);
+  for (const item of history) {
+    if (!item || !validText(item.id) || seen.has(item.id) || !Number.isSafeInteger(item.at) ||
+        item.at < 0 || item.at > 8_640_000_000_000_000) throw Error('判断标识重复或时间无效。');
+    if (!validText(item.text) || item.text.length > decisionTextLimit) throw Error(`请填写 1–${decisionTextLimit} 字的判断。`);
+    if (!validText(item.reason) || item.reason.length > decisionReasonLimit) throw Error(`请填写 1–${decisionReasonLimit} 字的理由。`);
+    const evidence = item.evidence;
+    if (evidence !== undefined) {
+      if (!evidence || !validText(evidence.nodeId) || !validText(evidence.title) || evidence.title.length > 120 ||
+          !validText(evidence.body)) throw Error('判断依据缺少标题或正文。');
+      const {referenceId, workspaceId, workspaceName, excerpt} = evidence;
+      if (referenceId !== undefined || workspaceId !== undefined || workspaceName !== undefined || excerpt !== undefined) {
+        if (!validText(referenceId ?? '') || !validText(workspaceId ?? '') || !validText(workspaceName ?? '') ||
+            workspaceId === ownerId || (excerpt !== undefined && typeof excerpt !== 'boolean')) {
+          throw Error('判断依据的项目来源不完整。');
+        }
+      }
+      if (new TextEncoder().encode(evidence.body).length > decisionEvidenceLimit) {
+        throw Error('依据正文超过 1 MB，请先保留相关选段。');
+      }
+    }
+    if (item.fromId !== undefined) {
+      const source = seen.get(item.fromId);
+      if (!source || item.text !== source.text || !sameEvidence(source.evidence, evidence)) {
+        throw Error('恢复的判断与原版本不一致。');
+      }
+    }
+    seen.set(item.id, item);
+  }
+}
+
 export function parseState(value: unknown): DesignState {
   const result = structuredClone(value) as DesignState;
-  if (result?.version !== 2 || !Array.isArray(result.spaces) || !result.spaces.length || result.spaces.length > 20 || !result.spaces.some(s => s.id === result.activeId)) throw new Error('无法读取这份工作区数据。');
+  if (result?.version !== 2 || !Array.isArray(result.spaces) || !result.spaces.length || !result.spaces.some(s => s.id === result.activeId)) throw new Error('无法读取这份工作区数据。');
   const ids = new Set<string>();
   for (const space of result.spaces) {
     if (typeof space.id !== 'string' || ids.has(space.id) || typeof space.name !== 'string' || !space.name.trim() || space.name.length > 40 || !['star', 'code', 'book'].includes(space.symbol) || typeof space.intent !== 'string' || typeof space.notes !== 'string' || typeof space.website !== 'string' || !Array.isArray(space.components) || !space.components.length || new Set(space.components).size !== space.components.length || space.components.some(c => !Object.keys(viewNames).includes(c)) || !Array.isArray(space.nodes) || !space.nodes.length || space.nodes.length > 250) throw new Error('工作区配置不完整。');
@@ -154,6 +214,16 @@ export function parseState(value: unknown): DesignState {
     if (nodeIds.size !== space.nodes.length) throw new Error('节点重复。');
     for (const n of space.nodes) {
       if (typeof n.id !== 'string' || typeof n.title !== 'string' || !n.title.trim() || n.title.length > 120 || !['root', 'idea', 'analysis', 'event', 'document', 'code', 'artifact'].includes(n.kind) || ![-1, 1].includes(n.side) || typeof n.body !== 'string' || typeof n.due !== 'string' || !Number.isFinite(n.progress) || n.progress < 0 || n.progress > 100 || (n.kind === 'root') !== (n.parentId === null) || (n.task !== undefined && typeof n.task !== 'boolean') || (n.sourceArtifactId !== undefined && typeof n.sourceArtifactId !== 'string') || (n.updates !== undefined && (!Array.isArray(n.updates) || n.updates.some(u => !u || typeof u.id !== 'string' || typeof u.text !== 'string' || !Number.isFinite(u.at) || (u.sessionId !== undefined && typeof u.sessionId !== 'string'))))) throw new Error('节点内容不完整。');
+      if (n.status !== undefined && n.status !== 'completed') throw new Error('节点状态无效。');
+      if (n.decisions !== undefined) validateDecisions(n.decisions, space.id);
+      if (n.references !== undefined) validateReferences(n.references, space.id);
+      // A retained node outlives its source session, including across desktop restores.
+      const source = n.sourceMessage;
+      if (source !== undefined && (!source || typeof source.sessionId !== 'string' || !source.sessionId.trim() ||
+          typeof source.messageId !== 'string' || !source.messageId.trim() || !Number.isFinite(source.at) ||
+          (source.excerpt !== undefined && (typeof source.excerpt !== 'string' || !source.excerpt.trim())))) {
+        throw new Error('节点的回复来源无效。');
+      }
       const legacy = n as LegacyNode;
       if ((legacy.steps !== undefined && (!Array.isArray(legacy.steps) || legacy.steps.length > 100 || legacy.steps.some(s => !s || typeof s.id !== 'string' || typeof s.title !== 'string' || typeof s.done !== 'boolean'))) || (legacy.reference !== undefined && typeof legacy.reference !== 'string') || (legacy.completed !== undefined && typeof legacy.completed !== 'boolean')) throw new Error('旧节点内容不完整。');
       if (n.materials !== undefined && (!Array.isArray(n.materials) || n.materials.length > nodeMaterialLimit || !n.materials.every(validMaterial) || new Set(n.materials.map(m => m.id)).size !== n.materials.length)) throw new Error('关联材料格式无效。');

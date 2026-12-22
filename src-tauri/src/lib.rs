@@ -13,7 +13,11 @@ mod background;
 mod resources;
 mod map_ops;
 mod plugins;
+mod tool_state;
+mod pr_monitor;
+mod issue_board;
 mod workspace_tools;
+mod workspace_manager;
 pub use workspace_tools::cli as workspace_tools_cli;
 pub use workspace_tools::definitions as workspace_tool_definitions;
 pub use store::Store as WorkbenchStore;
@@ -54,6 +58,54 @@ fn html_preview(previews:tauri::State<'_,knowledge::HtmlPreviews>,body:String)->
 fn close_html_preview(previews:tauri::State<'_,knowledge::HtmlPreviews>,token:String){previews.remove(&token);}
 #[tauri::command]
 async fn save_shell_state(state: tauri::State<'_, AppState>, agents:tauri::State<'_,Arc<native_agents::AgentHost>>, snapshot: Value) -> Result<()> {workspace_state::save(&state.store, &snapshot)?;agents.reconcile_nodes(&snapshot)}
+#[tauri::command]
+async fn worktree_probe(state:tauri::State<'_,Arc<native_agents::AgentHost>>, workspace_id:String, cwd:Option<String>)->Result<native_agents::worktrees::Probe>{
+    let host=state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move||host.probe_tree(&workspace_id,cwd)).await.map_err(error)?
+}
+#[tauri::command]
+async fn worktree_prepare(
+    state: tauri::State<'_, Arc<native_agents::AgentHost>>, app: tauri::State<'_, AppState>,
+    workspace_id: String, node_id: Option<String>, cwd: Option<String>, mode: String,
+    head: String, workers: Vec<native_agents::worktrees::Worker>,
+) -> Result<Vec<native_agents::AgentSession>> {
+    let host = state.inner().clone();
+    let store = app.store.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let binding = node_id.as_deref().map(|id| (store.as_ref(), id));
+        host.prepare_bound_trees(&workspace_id, cwd, &mode, &head, workers, binding, true)
+    }).await.map_err(error)?
+}
+#[tauri::command]
+async fn worktree_batch_changes(state:tauri::State<'_,Arc<native_agents::AgentHost>>, batch:String)->Result<Vec<native_agents::worktrees::BatchChange>>{
+    let host=state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move||host.batch_changes(&batch)).await.map_err(error)?
+}
+#[tauri::command]
+async fn worktree_review(state:tauri::State<'_,Arc<native_agents::AgentHost>>, id:String, paths:Option<Vec<String>>)->Result<native_agents::worktrees::Review>{
+    let host=state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move||match paths {Some(paths)=>host.review_selection(&id,Some(&paths)),None=>host.review_tree(&id)}).await.map_err(error)?
+}
+#[tauri::command]
+async fn worktree_diff(state:tauri::State<'_,Arc<native_agents::AgentHost>>, id:String, path:String, digest:String)->Result<String>{
+    let host=state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move||host.tree_diff(&id,&path,&digest)).await.map_err(error)?
+}
+#[tauri::command]
+async fn worktree_apply(state:tauri::State<'_,Arc<native_agents::AgentHost>>, app:tauri::State<'_,AppState>, id:String, digest:String, paths:Option<Vec<String>>)->Result<()>{
+    let host=state.inner().clone();
+    let store=app.store.clone();
+    tauri::async_runtime::spawn_blocking(move||{
+        native_agents::worktrees::check_queue(&store,&id)?;
+        match paths {Some(paths)=>host.apply_selection(&id,&digest,Some(&paths)),None=>host.apply_tree(&id,&digest)}
+    }).await.map_err(error)?
+}
+#[tauri::command]
+async fn worktree_remove(state:tauri::State<'_,Arc<native_agents::AgentHost>>, app:tauri::State<'_,AppState>, id:String, digest:String)->Result<()>{
+    let host=state.inner().clone();
+    let store=app.store.clone();
+    tauri::async_runtime::spawn_blocking(move||host.remove_tree(&id,&digest,Some(&store))).await.map_err(error)?
+}
 #[tauri::command]
 async fn agent_backends() -> Result<Vec<native_agents::Backend>> {tauri::async_runtime::spawn_blocking(native_agents::backends).await.map_err(error)}
 #[tauri::command]
@@ -100,6 +152,13 @@ async fn available_session_materials(state: tauri::State<'_, AppState>, agents: 
 }
 #[tauri::command]
 async fn agent_create(state: tauri::State<'_, Arc<native_agents::AgentHost>>, id: String, workspace_id: String, node_id: Option<String>, backend: String, title: String, cwd: Option<String>) -> Result<native_agents::AgentSession> {let host=state.inner().clone();tauri::async_runtime::spawn_blocking(move||host.create(id, workspace_id, node_id, backend, title, cwd)).await.map_err(error)?}
+#[tauri::command]
+async fn agent_open_manager(state: tauri::State<'_, AppState>, agents: tauri::State<'_, Arc<native_agents::AgentHost>>, workspace_id: String, backend: String) -> Result<native_agents::AgentSession> {
+    let space = resources::space(&state.store, &workspace_id)?;
+    let cwd = space["cwd"].as_str().map(String::from);
+    let host = agents.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || host.open_manager(workspace_id, backend, cwd)).await.map_err(error)?
+}
 #[tauri::command]
 async fn agent_steer(state: tauri::State<'_, Arc<native_agents::AgentHost>>, id: String, run_id: String, message_id: String, text: String, files: Option<Vec<native_agents::ChatFile>>) -> Result<native_agents::AgentSession> {
     let host = state.inner().clone();
@@ -325,7 +384,13 @@ pub fn run() {
                 let _ = catalog_app.emit_to("main", "agent-model-catalog", serde_json::json!({"backend":backend,"cwd":cwd}));
             }));
             agents.configure_tools(native_agents::WorkspaceTools{executable:std::env::current_exe()?,root:store.root.clone(),definitions:workspace_tools::definitions()});
+            agents.configure_materials(store.clone());
+            match workspace_manager::Bridge::start(store.clone(), Arc::downgrade(&agents)) {
+                Ok(bridge) => agents.configure_manager(bridge).map_err(std::io::Error::other)?,
+                Err(error) => eprintln!("AI 管家工具启动失败：{error}"),
+            }
             for session in agents.list().map_err(std::io::Error::other)? {background.observe_agent(&session).map_err(std::io::Error::other)?;}
+            app.manage(pr_monitor::Monitor::start(app.handle().clone(),store.clone(),background.clone()));
             app.manage(agents); app.manage(background.clone()); background.start();
             let show=MenuItem::with_id(app,"show","打开 Draftway",true,None::<&str>)?;
             let quick=MenuItem::with_id(app,"new","新建任务",true,None::<&str>)?;
@@ -349,7 +414,7 @@ pub fn run() {
             }
         })
         .invoke_handler({
-            let handler: fn(tauri::ipc::Invoke<tauri::Wry>) -> bool = tauri::generate_handler![load_plugins,change_plugins,html_preview,close_html_preview,collect_knowledge,load_workspace,save_workspace_layout,save_record,check_habit,archive_record,delete_record,delete_knowledge,save_settings,list_backups,create_backup,restore_backup,export_backup,export_records,export_markdown,export_drawing_file,open_external_url,open_web_workspace,add_attachment,open_attachment,remove_attachment,open_data_folder,test_notification,quit_app,native_browser::sync_browser_views,native_browser::browser_action,native_browser::browser_history,agent_backends,agent_model_options,agent_set_claude_permission_mode,agent_prefetch_model_options,agent_list,agent_get,read_workspace_html,agent_rename,agent_delete,open_session_path,available_session_materials,agent_create,agent_send,agent_steer,agent_file_suggestions,agent_stop,agent_respond,load_shell_state,save_shell_state,background_snapshot,background_read,review_report,local_web_services,read_material,open_material,git_changed_files,git_file_diff,graph_changes];
+            let handler: fn(tauri::ipc::Invoke<tauri::Wry>) -> bool = tauri::generate_handler![pr_monitor::threads::pr_find_threads,pr_monitor::threads::pr_open_thread,pr_monitor::pr_monitor,pr_monitor::pr_link,pr_monitor::pr_files,issue_board::issue_board_load,issue_board::issue_board_load_mine,worktree_probe,worktree_prepare,worktree_batch_changes,worktree_review,worktree_diff,worktree_apply,worktree_remove,load_plugins,change_plugins,html_preview,close_html_preview,collect_knowledge,load_workspace,save_workspace_layout,save_record,check_habit,archive_record,delete_record,delete_knowledge,save_settings,list_backups,create_backup,restore_backup,export_backup,export_records,export_markdown,export_drawing_file,open_external_url,open_web_workspace,add_attachment,open_attachment,remove_attachment,open_data_folder,test_notification,quit_app,native_browser::sync_browser_views,native_browser::browser_action,native_browser::browser_history,agent_backends,agent_model_options,agent_set_claude_permission_mode,agent_prefetch_model_options,agent_list,agent_get,read_workspace_html,agent_rename,agent_delete,open_session_path,available_session_materials,agent_create,agent_open_manager,agent_send,agent_steer,agent_file_suggestions,agent_stop,agent_respond,load_shell_state,save_shell_state,background_snapshot,background_read,review_report,local_web_services,read_material,open_material,git_changed_files,git_file_diff,graph_changes];
             move |invoke| {
                 if invoke.message.webview_ref().label() != "main" {invoke.resolver.reject("网页不能访问 Draftway 宿主命令"); return true;}
                 if invoke.message.webview_ref().state::<AppState>().store.maintenance.load(Ordering::SeqCst)&&invoke.message.command()!="quit_app"{invoke.resolver.reject("正在恢复数据，暂时停止写入");return true;}
@@ -357,7 +422,7 @@ pub fn run() {
             }
         })
         .build(tauri::generate_context!());
-    match application{Ok(application)=>application.run(|app, event| {if let tauri::RunEvent::Exit = event {app.state::<Arc<background::Background>>().stop(); app.state::<Arc<native_agents::AgentHost>>().shutdown();}}),Err(error)=>{
+    match application{Ok(application)=>application.run(|app, event| {if let tauri::RunEvent::Exit = event {app.state::<Arc<pr_monitor::Monitor>>().stop();app.state::<Arc<background::Background>>().stop(); app.state::<Arc<native_agents::AgentHost>>().shutdown();}}),Err(error)=>{
         #[cfg(windows)]unsafe{use windows::{core::{HSTRING,PCWSTR},Win32::UI::WindowsAndMessaging::{MessageBoxW,MB_OK,MB_ICONERROR}};let text=HSTRING::from(format!("无法打开 Draftway。\n\n{error}\n\n请保留数据目录和备份后重试。"));let title=HSTRING::from("Draftway");let _=MessageBoxW(None,PCWSTR(text.as_ptr()),PCWSTR(title.as_ptr()),MB_OK|MB_ICONERROR);}
         #[cfg(not(windows))]eprintln!("Draftway 启动失败：{error}");
     }}

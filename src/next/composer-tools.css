@@ -1,0 +1,157 @@
+/* Only fixed panes have a known height. Embedded composers must retain intrinsic sizing. */
+:is(.dock-scene,.floating-session-body) > .session-view:has(> .isolated-composer) { container-type: size; }
+.session-view .isolated-composer.session-composer {
+  max-height: calc(100% - 72px);
+  min-width: 0;
+}
+.isolated-composer .composer-surface {
+  flex-shrink: 1;
+  min-height: 98px;
+  background: var(--app-panel);
+  border-radius: 12px;
+  box-shadow: 0 1px 3px var(--app-shadow);
+  transition: border-color .12s, box-shadow .12s;
+}
+.isolated-composer .composer-surface:focus-within {
+  border-color: color-mix(in srgb, var(--app-accent) 46%, var(--chat-border));
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--app-accent) 6%, transparent);
+}
+.isolated-composer .composer-surface > textarea {
+  min-height: 46px;
+  font-size: 14px;
+  line-height: 1.6;
+}
+.isolated-composer .session-file-chips {
+  min-height: 30px;
+  max-height: min(100px, 14cqh);
+  overflow: auto;
+  scrollbar-width: thin;
+}
+.isolated-composer[data-expanded] .composer-surface > textarea {
+  height: min(48cqh, 580px);
+  max-height: none;
+  padding-block: 10px;
+  line-height: 1.75;
+}
+.composer-writing-hint, .composer-commands > header {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 4px;
+  color: var(--app-muted);
+  font-size: 11px;
+  line-height: 1.5;
+}
+.composer-writing-hint {
+  padding: 1px 4px 6px;
+  border-bottom: 1px solid var(--app-line);
+  font-variant-numeric: tabular-nums;
+}
+.isolated-composer .chat-composer-actions { flex: none; flex-wrap: wrap; }
+.chat-composer-actions :is(.composer-command-trigger,.composer-expand) {
+  width: 26px;
+  height: 26px;
+  flex: none;
+  color: var(--app-muted);
+  border-radius: 6px;
+}
+.chat-composer-actions :is(.composer-command-trigger,.composer-expand):is(:hover,[aria-expanded=true]) {
+  color: var(--app-text);
+  background: var(--app-hover);
+}
+.composer-steer-hint { color: var(--app-muted); font-size: 11px; white-space: nowrap; }
+.isolated-composer .composer-key-hint { font-size: 10px; text-align: right; color: var(--app-muted); }
+.isolated-composer .agent-composer-options + .composer-key-hint:empty { flex: 0; }
+.composer-commands {
+  position: absolute;
+  z-index: 12;
+  left: 0;
+  bottom: calc(100% + 6px);
+  width: min(100%, 340px);
+  padding: 5px;
+  border: 1px solid var(--chat-border);
+  border-radius: 10px;
+  background: var(--app-panel);
+  color: var(--app-text);
+  box-shadow: 0 6px 24px var(--app-shadow);
+}
+.composer-commands > header { padding: 4px 7px 6px; }
+.composer-commands > header small { font-size: 10px; }
+.composer-commands [role=listbox] {
+  max-height: min(232px, 27cqh);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+}
+.composer-commands [role=option] {
+  display: flex;
+  align-items: center;
+  min-height: 31px;
+  gap: 9px;
+  padding: 5px 8px;
+  border-radius: 6px;
+  cursor: pointer;
+  font-size: 12px;
+}
+.composer-commands [role=option]:hover { background: var(--app-hover); }
+.composer-commands [role=option][aria-selected=true] { background: var(--app-accent-soft); }
+.composer-commands code { margin-inline-start: auto; color: var(--app-muted); font: 11px/1.5 Consolas, monospace; }
+.composer-commands svg { color: var(--app-muted); flex: none; }
+.composer-queue-heading {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-weight: 500;
+  font-size: 11px;
+  white-space: nowrap;
+}
+.composer-queue-heading[aria-expanded=false] svg { transform: rotate(-90deg); }
+.composer-queue-heading:hover { color: var(--app-text); }
+.isolated-composer .chat-queue { min-height: 30px; }
+.isolated-composer .chat-queue:has(ol:not([hidden])) { min-height: 66px; }
+.isolated-composer .composer-request { min-height: 48px; }
+.isolated-composer .chat-queue li:has(.queue-editor) { padding-inline: 1px; }
+@container (max-height: 590px) {
+  .isolated-composer[data-expanded] .composer-commands { bottom: 46px; }
+}
+@container (max-height: 300px) {
+  .isolated-composer .composer-commands { bottom: 46px; }
+}
+@container (max-height: 440px) {
+  .isolated-composer .composer-surface > textarea { max-height: 20cqh; }
+  .isolated-composer .composer-writing-hint { padding-block: 0 3px; }
+  .isolated-composer .chat-queue ol { max-height: 20cqh; }
+  .isolated-composer .composer-request { max-height: 22cqh; }
+}
+@container (max-width: 670px) {
+  .composer-steer-hint { display: none; }
+}
+@container (max-width: 540px) {
+  .isolated-composer .chat-composer-actions .agent-composer-options {
+    order: -1;
+    flex: 1 0 100%;
+    justify-content: space-between;
+  }
+  .isolated-composer .composer-surface:has(.agent-composer-options) { min-height: 128px; }
+  .isolated-composer .composer-surface:has(.agent-composer-options) .agent-option-menu { max-width: min(62cqw, 220px); }
+  .isolated-composer .chat-composer-actions > .agent-option-pill {
+    order: -2;
+    max-width: 32%;
+  }
+  .isolated-composer .chat-composer-actions > .agent-option-pill + .agent-composer-options {
+    flex-basis: 62%;
+  }
+  .isolated-composer .chat-composer-actions .agent-option-pill + .agent-option-pill { max-width: 46%; }
+  .isolated-composer .chat-composer-actions .agent-option-trigger { padding-inline: 3px; }
+}
+@container (max-width: 380px) {
+  .isolated-composer .chat-composer-actions { gap: 3px; }
+  .isolated-composer .composer-key-hint { font-size: 0; }
+  .isolated-composer .chat-queue .queue-clock { display: none; }
+  .isolated-composer .chat-queue :is(.queue-action,.queue-grip) { width: 19px; }
+  .composer-commands > header small { display: none; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .isolated-composer .composer-surface { transition: none; }
+}

@@ -6,6 +6,7 @@ import '../appearance.css';
 import './shell.css';
 import './workspace-chrome.css';
 import './session-surface.css';
+import './work-review.css';
 
 initializeAppearance();
 createRoot(document.getElementById('root')!).render(<React.StrictMode><App/></React.StrictMode>);

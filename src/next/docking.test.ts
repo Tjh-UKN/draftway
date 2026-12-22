@@ -14,6 +14,19 @@ describe('workspace pane tree', () => {
     expect(groups(restored.root).flatMap(group => group.tabs)).toEqual(['workspace', 'browser']);
     expect(() => validateDock(restored, [])).not.toThrow();
   });
+  it.each([false, true])('drops a saved training tab and preserves the session (separate pane: %s)', separatePane => {
+    const state = createSession(initialWorkbench(), 'design', null, 'agent', 0, 'codex', '认知训练 · 示例');
+    state.sessions[0].messages = [{id: 'message', role: 'assistant', text: '此前的对话内容', at: 0}];
+    const space = state.spaces[0];
+    const training = {id: 'tool:rsi', kind: 'events' as const, title: '认知训练'};
+    let dock = openDockTab(space.dock, training);
+    if (separatePane) dock = moveDockTab(dock, training.id, 'main', undefined, 'right', 'training-pane');
+    const savedDock = {...dock, tabs: dock.tabs.map(tab => tab.id === training.id ? {...training, kind: 'tool', toolId: 'rsi'} : tab)};
+    const restored = parseWorkbench({...state, spaces: [{...space, dock: savedDock}, ...state.spaces.slice(1)]});
+    expect(restored.spaces[0].dock).toEqual(space.dock);
+    expect(restored.sessions).toEqual(state.sessions);
+    expect(() => validateDock(savedDock, ['agent'])).toThrow();
+  });
   it('nests horizontal and vertical splits with exactly one owner for each tab', () => {
     let dock = openDockTab(initialDock(), browser);
     dock = moveDockTab(dock, 'browser', 'main', undefined, 'right', 'right');

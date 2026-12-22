@@ -1,0 +1,100 @@
+.shell-dialog.work-review.parallel-tasks[open] {
+  max-height: min(92dvh, 784px);
+  overflow: auto;
+  scrollbar-width: thin;
+  gap: 12px;
+}
+.parallel-tasks :is(.parallel-location, .parallel-repo, .parallel-loading, .parallel-probe-failure) {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  gap: 8px;
+  color: var(--app-muted);
+  font-size: 12px;
+}
+.parallel-tasks :is(.parallel-location, .parallel-repo) :is(strong, span) {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.parallel-location > svg, .parallel-repo > :not(strong), .parallel-probe-failure > button {
+  flex: none;
+}
+.parallel-location strong, .parallel-repo strong {
+  font-weight: 550;
+  color: var(--app-text);
+}
+.parallel-location > strong { max-width: 48%; }
+.parallel-location > span:before { content: '·'; margin-right: 8px; }
+.parallel-draft {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 8px;
+  margin-left: auto;
+}
+.parallel-draft .text-button { font-size: inherit; padding-block: 0; min-height: 20px; }
+.parallel-draft .text-button:last-child:hover { color: var(--app-danger); }
+.parallel-baseline {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 9px;
+  padding: 9px 12px 10px;
+  border: 1px solid var(--app-line);
+  border-radius: 8px;
+  background: var(--app-raised);
+}
+.parallel-repo > code { font: 12px/1.45 Consolas, monospace; }
+.parallel-repo > [data-dirty] { color: var(--app-warning); }
+.parallel-repo > .icon-button { width: 22px; height: 22px; margin-left: auto; }
+.parallel-modes {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(150px, 100%), 1fr));
+  gap: 6px;
+}
+.parallel-modes label {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  cursor: pointer;
+  padding: 9px 11px;
+  border: 1px solid var(--app-divider);
+  border-radius: 6px;
+  background: var(--app-panel);
+  font-size: 12px;
+}
+.parallel-modes label:hover { border-color: var(--app-muted); }
+.parallel-modes label:has(input:checked) {
+  border-color: var(--app-accent);
+  background: var(--app-accent-soft);
+  color: var(--app-accent);
+}
+.shell-dialog.parallel-tasks .parallel-modes input[type=radio] {
+  width: 14px;
+  height: 14px;
+  padding: 0;
+  margin: 0;
+  accent-color: var(--app-accent);
+}
+.parallel-tasks .parallel-baseline p { line-height: 1.5; }
+.parallel-tasks .parallel-probe-failure { justify-content: space-between; }
+.parallel-tasks p[role=alert] {
+  flex: none;
+  color: var(--app-danger);
+  white-space: pre-wrap;
+  max-height: 90px;
+  overflow: auto;
+  scrollbar-width: thin;
+}
+.parallel-tasks .parallel-probe-failure p { flex: 1; }
+.parallel-tasks:has(footer[aria-busy=true]) > header button {
+  pointer-events: none;
+  opacity: .45;
+}
+.parallel-tasks .parallel-list { scrollbar-width: thin; }
+.parallel-tasks > :is(header, .parallel-location, .parallel-baseline, .review-controls, footer) { flex: none; }
+@media (max-height: 680px) {
+  .shell-dialog.work-review.parallel-tasks[open] { gap: 9px; padding-block: 12px; }
+  .parallel-tasks .parallel-baseline { gap: 6px; }
+}

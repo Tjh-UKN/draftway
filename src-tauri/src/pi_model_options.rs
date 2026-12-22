@@ -4,6 +4,7 @@ use serde_json::{json, Value};
 use std::time::Instant;
 
 const LEVELS: [&str; 7] = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
+pub const WEB_MODEL: &str = "chatgpt-web/web";
 
 fn model_key(model: &Value) -> Option<String> {
     let provider = model["provider"].as_str().filter(|name| {
@@ -19,11 +20,16 @@ pub fn effective(state: &Value) -> (Option<String>, Option<String>) {
     (model, effort)
 }
 
-fn catalog(state: &Value, inventory: &Value) -> Result<ModelOptions> {
-    let (model, effort) = effective(state);
+fn catalog(state: &Value, inventory: &Value, web_available: bool) -> Result<ModelOptions> {
+    let (mut model, mut effort) = effective(state);
+    if model.as_deref() == Some(WEB_MODEL) {
+        model = None;
+        effort = None;
+    }
     let models = inventory["models"].as_array().ok_or("Pi 返回的模型列表无效")?;
-    let models = models.iter().filter_map(|entry| {
+    let mut models = models.iter().filter_map(|entry| {
         let id = model_key(entry)?;
+        if id == WEB_MODEL {return None;}
         let display_name = string(entry, "name").unwrap_or_else(|| id.clone());
         let mut supported_reasoning_efforts = Vec::new();
         if entry["reasoning"] == true {
@@ -52,18 +58,28 @@ fn catalog(state: &Value, inventory: &Value) -> Result<ModelOptions> {
             hidden: false,
         })
     }).collect::<Vec<_>>();
+    if web_available {
+        models.push(ModelOption {
+            id: WEB_MODEL.into(), model: WEB_MODEL.into(), display_name: "网页 ChatGPT".into(),
+            default_reasoning_effort: String::new(), supported_reasoning_efforts: Vec::new(),
+            is_default: false, hidden: false,
+        });
+    }
     if models.is_empty() { return Err("Pi 暂无可用模型，请检查供应商配置".into()); }
     Ok(ModelOptions { models, model, effort, picker_scope: Vec::new() })
 }
 
-pub fn read(rpc: &Rpc, deadline: Instant, scope: impl FnOnce(&Value) -> Option<Vec<String>>) -> Result<ModelOptions> {
+pub fn read(rpc: &Rpc, deadline: Instant, web_available: bool, scope: impl FnOnce(&Value) -> Option<Vec<String>>) -> Result<ModelOptions> {
     let request = |method| rpc.request_with_timeout(
         method, json!({}), deadline.saturating_duration_since(Instant::now()),
     );
     let state = request("get_state")?;
     let inventory = request("get_available_models")?;
-    let mut catalog = catalog(&state, &inventory)?;
+    let mut catalog = catalog(&state, &inventory, web_available)?;
     catalog.picker_scope = scope(&inventory["models"]).unwrap_or_default();
+    if web_available && !catalog.picker_scope.is_empty() && !catalog.picker_scope.iter().any(|model| model == WEB_MODEL) {
+        catalog.picker_scope.push(WEB_MODEL.into());
+    }
     Ok(catalog)
 }
 
@@ -108,7 +124,7 @@ mod tests {
             "thinkingLevelMap":{"minimal":null,"xhigh":"max"}});
         let state = json!({"model":reasoning_model,"thinkingLevel":"high"});
         let catalog = catalog(&state, &json!({"models":[reasoning_model,
-            {"provider":"other","id":"nested/alpha","reasoning":false}]})).unwrap();
+            {"provider":"other","id":"nested/alpha","reasoning":false}]}), false).unwrap();
         assert_eq!(catalog.model.as_deref(), Some("local/nested/alpha"));
         assert_eq!(catalog.effort.as_deref(), Some("high"));
         let levels = catalog.models[0].supported_reasoning_efforts.iter().map(|option| {
@@ -117,6 +133,23 @@ mod tests {
         assert_eq!(levels, ["off", "low", "medium", "high", "xhigh"]);
         assert_eq!(catalog.models[1].model, "other/nested/alpha");
         assert!(catalog.models[1].supported_reasoning_efforts.is_empty());
+    }
+
+    #[test]
+    fn web_model_is_optional_and_does_not_replace_the_default() {
+        let ordinary = json!({"provider":"local","id":"alpha","name":"Alpha"});
+        let inventory = json!({"models":[ordinary, {"provider":"chatgpt-web","id":"web"}]});
+        let state = json!({"model":ordinary});
+        let regular = catalog(&state, &inventory, false).unwrap();
+        assert_eq!(regular.models.len(), 1);
+        let with_web = catalog(&state, &inventory, true).unwrap();
+        assert_eq!(with_web.model.as_deref(), Some("local/alpha"));
+        assert_eq!(with_web.models[1].model, WEB_MODEL);
+        assert_eq!(with_web.models[1].display_name, "网页 ChatGPT");
+        assert!(with_web.models[1].supported_reasoning_efforts.is_empty());
+        let web_only = catalog(&json!({}), &json!({"models":[]}), true).unwrap();
+        assert_eq!(web_only.models[0].model, WEB_MODEL);
+        assert!(web_only.model.is_none());
     }
 
     #[test]

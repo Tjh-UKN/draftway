@@ -48,6 +48,16 @@ pub struct Activity {
     #[serde(default, rename = "afterMessageId", skip_serializing_if = "Option::is_none")]
     pub(super) after_message_id: Option<String>,
 }
+impl Activity {
+    pub(super) fn written_paths(&self) -> Option<&str> {
+        if self.kind == ActivityKind::Files && self.status == ActivityStatus::Completed &&
+            matches!(self.title.as_str(), "写入文件" | "修改文件") {
+            self.detail.as_deref()
+        } else {
+            None
+        }
+    }
+}
 
 pub fn answered_request(id: &str, title: &str, decision: &str, anchor: Option<String>) -> Activity {
     Activity {

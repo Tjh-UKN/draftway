@@ -74,7 +74,7 @@ export function moveQueuedMessage(state: WorkbenchState, id: string, messageId: 
 }
 
 function canSendFromQueue(state: WorkbenchState, session: AgentSession | undefined, headId: string) {
-  return !!session?.nativeRevision && !session.queuePaused && session.queuedMessages?.[0]?.id === headId && !session.requests?.length &&
+  return !!session?.nativeRevision && !session.worktree?.removed && !session.queuePaused && session.queuedMessages?.[0]?.id === headId && !session.requests?.length &&
     !state.runs.some(run => run.sessionId === session.id && (run.state === 'running' || run.state === 'needs_input'));
 }
 

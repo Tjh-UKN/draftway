@@ -1,0 +1,9 @@
+{
+  "identifier": "com.northstar.workbench",
+  "productName": "Draftway",
+  "app": {
+    "windows": [
+      {"label": "main", "url": "next.html", "title": "Draftway", "width": 1440, "height": 960, "minWidth": 960, "minHeight": 640, "decorations": false, "backgroundColor": "#faf9fb"}
+    ]
+  }
+}

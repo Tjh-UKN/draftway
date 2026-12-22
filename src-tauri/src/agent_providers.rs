@@ -5,10 +5,21 @@ use std::{io::{Read, Write}, path::{Path, PathBuf}, process::{Command, Stdio}, t
 
 #[cfg(windows)]
 static PI_WSL_EXECUTABLE: std::sync::Mutex<Option<PathBuf>> = std::sync::Mutex::new(None);
+#[cfg(windows)]
+static PI_WEB_WSL_EXECUTABLE: std::sync::Mutex<Option<PathBuf>> = std::sync::Mutex::new(None);
 
 pub fn invalidate_pi_discovery() {
     #[cfg(windows)]
-    if let Ok(mut path) = PI_WSL_EXECUTABLE.lock() {*path = None;}
+    for cache in [&PI_WSL_EXECUTABLE, &PI_WEB_WSL_EXECUTABLE] {
+        if let Ok(mut path) = cache.lock() {*path = None;}
+    }
+}
+
+pub fn discover_pi_web() -> Option<Provider> {
+    #[cfg(windows)]
+    return discover_wsl_pi("command -v pi-web", &PI_WEB_WSL_EXECUTABLE);
+    #[cfg(not(windows))]
+    None
 }
 
 #[derive(Clone)]
@@ -43,18 +54,26 @@ pub fn discover(backend: &str) -> Option<Provider> {
         if backend == "claude" {
             return None;
         }
-        if let Some(program) = PI_WSL_EXECUTABLE.lock().ok().and_then(|entry| entry.clone()) {
-            return Some(Provider {backend: backend.into(), program, wsl: true, prefix: vec![], wsl_distro: None});
-        }
-        let mut command = Command::new("wsl.exe");
-        command.args(["--exec", "/bin/bash", "-ic", "command -v pi"]);
-        let output = timed_output(command, 8)?;
-        let path = String::from_utf8_lossy(&output).lines().find(|line| line.starts_with('/'))?.trim().to_string();
-        let program = PathBuf::from(path);
-        if let Ok(mut entry) = PI_WSL_EXECUTABLE.lock() {*entry = Some(program.clone());}
-        return Some(Provider {backend: backend.into(), program, wsl: true, prefix: vec![], wsl_distro: None});
+        return discover_wsl_pi("command -v pi", &PI_WSL_EXECUTABLE);
     }
     #[cfg(not(windows))] None
+}
+
+#[cfg(windows)]
+fn discover_wsl_pi(lookup: &str, cache: &std::sync::Mutex<Option<PathBuf>>) -> Option<Provider> {
+    let cached = cache.lock().ok().and_then(|entry| entry.clone());
+    let program = if let Some(program) = cached {
+        program
+    } else {
+        let mut command = wsl_command(None);
+        command.args(["--exec", "/bin/bash", "-ic", lookup]);
+        let output = timed_output(command, 8)?;
+        let output = std::str::from_utf8(&output).ok()?;
+        let program = PathBuf::from(output.lines().map(str::trim).rfind(|line| line.starts_with('/'))?);
+        if let Ok(mut entry) = cache.lock() {*entry = Some(program.clone());}
+        program
+    };
+    Some(Provider {backend: "pi".into(), program, wsl: true, prefix: vec![], wsl_distro: None})
 }
 
 #[cfg(windows)]
@@ -169,12 +188,24 @@ impl Provider {
     }
     pub fn command(&self, cwd: &str, source: Option<&str>, session_root: &Path, tools: Option<&ToolConfig>, probe: bool, (model, effort): (Option<&str>, Option<&str>), permission_mode: ClaudePermissionMode) -> Result<(Command, Option<String>, Option<String>)> {
         let mut args: Vec<String> = Vec::new(); let mut planned = None;
+        #[cfg(windows)]
+        let local_source = if self.backend == "pi" && !self.wsl {
+            source.filter(|path| path.starts_with('/')).map(|path| {
+                let mut command = wsl_command(None);
+                command.args(["--exec", "wslpath", "-a", "-w", path]);
+                timed_output(command, 8).and_then(|bytes| String::from_utf8(bytes).ok())
+                    .map(|path| path.trim().to_owned()).filter(|path| Path::new(path).is_absolute())
+                    .ok_or("无法把 Pi 会话转换为 Windows 路径")
+            }).transpose()?
+        } else {None};
+        #[cfg(windows)]
+        let source = local_source.as_deref().or(source);
         let pi_file = (self.backend == "pi" && !probe).then(|| source.map(String::from)
             .unwrap_or_else(|| session_root.join(format!("{}.jsonl", uuid::Uuid::new_v4())).to_string_lossy().into_owned()));
         let pi_owned = pi_file.as_ref().and_then(|file| file.rsplit(['\\', '/']).next())
             .map(|name| session_root.join(name)).filter(|path| path.is_file());
         let pi_extension = if self.backend == "pi" {
-            tools.map(|tools| tools.args.last().ok_or("缺少工具会话范围")
+            tools.map(|tools| tools.args.get(2).ok_or("缺少工具会话范围")
                 .map(|id| session_root.join(format!("northstar-{id}.ts")))).transpose()?
         } else { None };
         let pi_paths = if let Some(file) = pi_file.as_ref().filter(|_| self.wsl) {
@@ -438,7 +469,24 @@ pub fn apply_event(session: &mut AgentSession, value: &Value) {
                 let method = value["method"].as_str().unwrap_or("");
                 if !["select", "confirm", "input", "editor"].contains(&method) {return;}
                 let options: Vec<_> = value["options"].as_array().map(|items| items.iter().filter_map(Value::as_str).map(|label| json!({"label":label})).collect()).unwrap_or_default();
-                session.requests.push(Request {id: value["id"].as_str().unwrap_or("").into(), kind: if method == "confirm" {"approval"} else {"input"}.into(), title: value["title"].as_str().unwrap_or("Pi 请求").into(), payload: json!({"raw":value,"questions":[{"id":"value","question":value["title"],"options":options}]}), source_id: value["id"].clone()});
+                let title = value["title"].as_str().unwrap_or("Pi 请求");
+                let (kind, payload) = if method == "confirm" {
+                    let details = value["message"].as_str().unwrap_or("");
+                    let payload = match title {
+                        "Allow this command?" => {
+                            let command = serde_json::from_str::<String>(details).unwrap_or_else(|_| details.to_owned());
+                            json!({"command": command, "cwd": session.cwd})
+                        }
+                        "Allow write on this file?" | "Allow edit on this file?" => {
+                            json!({"path": details, "cwd": session.cwd})
+                        }
+                        _ => json!({"detail": details}),
+                    };
+                    ("approval", payload)
+                } else {
+                    ("input", json!({"raw":value,"questions":[{"id":"value","question":title,"options":options}]}))
+                };
+                session.requests.push(Request {id: value["id"].as_str().unwrap_or("").into(), kind: kind.into(), title: title.into(), payload, source_id: value["id"].clone()});
                 if let Some(run) = session.runs.last_mut() {run.state = "needs_input".into();}
             },
             _ => {}
@@ -506,6 +554,23 @@ mod tests {
         let mut s = session("pi"); apply_event(&mut s, &json!({"type":"agent_end","willRetry":true,"messages":[]})); assert_eq!(s.runs[0].state, "running");
         apply_event(&mut s, &json!({"type":"message_end","message":{"role":"assistant","content":[],"stopReason":"error","errorMessage":"provider unavailable"}}));
         apply_event(&mut s, &json!({"type":"agent_settled","aborted":false})); assert_eq!(s.runs[0].state, "failed");
+    }
+    #[test]
+    fn pi_web_approvals_preserve_commands_and_file_paths() {
+        let mut s = session("pi");
+        let command = "printf '%s\\n' \"hello\"\npwd";
+        for (id, title, details, field, expected) in [
+            ("bash", "Allow this command?", serde_json::to_string(command).unwrap(), "command", command),
+            ("edit", "Allow edit on this file?", "notes/a b.md".into(), "path", "notes/a b.md"),
+        ] {
+            apply_event(&mut s, &json!({"type":"extension_ui_request","id":id,"method":"confirm","title":title,"message":details}));
+            let request = s.requests.last().unwrap();
+            assert_eq!(request.payload[field], expected);
+            assert_eq!(request.payload["cwd"], "C:/project");
+            assert_eq!(response("pi", request, json!({"decision":"decline"})).unwrap(), json!({
+                "type":"extension_ui_response","id":id,"confirmed":false
+            }));
+        }
     }
     #[test]
     fn pi_tool_events_update_the_original_step_with_actual_output() {

@@ -1,6 +1,6 @@
 import {useEffect, useMemo, useState} from 'react';
 import {invoke, isTauri} from '@tauri-apps/api/core';
-import {BookOpen, Check, Copy, ExternalLink, FileText, Globe, Plus, X} from 'lucide-react';
+import {BookOpen, BookmarkCheck, ChevronRight, Check, Copy, ExternalLink, FileText, Globe, Plus, X} from 'lucide-react';
 import type {AgentSession} from './core';
 import type {MindNode} from './model';
 import {materialTargetKey, nodeMaterialLimit, parseMaterialTarget, type NodeMaterial} from './material-target';
@@ -13,7 +13,17 @@ type MaterialUpdate = (materials: NodeMaterial[]) => NodeMaterial[];
 const fileKey = (sessionId: string, target: string) => JSON.stringify([sessionId, target]);
 const availableFiles = (id: string, paths: string[]) => invoke<string[]>('available_session_materials', {id, paths});
 
-export function NodeMaterials({node, workspaceId, cwd, sessions, readOnly, onChange, onOpen}: {
+// Display metadata only. Native code validates access when a document is opened.
+export function snapshotOrigin(target:string, workspaceId:string) {
+  if(!/^(?:[a-z]:[\\/]|\\\\[^\\]+\\|\/(?!\/))/i.test(target))return;
+  const match = target.replaceAll('\\','/').match(/\/agents\/workspaces\/([\w-]+)\/\.draftway-snapshots\/([\w-]+)\/([\w-]+)\/(.+)$/);
+  if(!match || match[1]!==workspaceId || match[4].split('/').some(part=>!part||part==='.'||part==='..')) return;
+  return {sessionId:match[2],runId:match[3],relative:match[4]};
+}
+
+export function NodeMaterials({node, workspaceId, cwd, sessions, readOnly, onChange, onOpen, replies=[], onReply}: {
+  replies?: MindNode[];
+  onReply?: (id:string)=>void;
   node: MindNode;
   workspaceId: string;
   cwd?: string;
@@ -50,6 +60,7 @@ export function NodeMaterials({node, workspaceId, cwd, sessions, readOnly, onCha
   const materials: Material[] = [...stored, ...automatic.filter(item => !storedKeys.has(materialTargetKey(item.target)) &&
     (item.kind !== 'file' || available.has(fileKey(item.sessionId, item.target))))];
   const outputs = stored.filter(item => item.output);
+  const outputCount = outputs.length+replies.length;
   const full = stored.length >= nodeMaterialLimit;
 
   async function confirmFile(material: Material) {
@@ -78,8 +89,10 @@ export function NodeMaterials({node, workspaceId, cwd, sessions, readOnly, onCha
     const saved = 'id' in material;
     const title = material.title || parsed.title;
     const Icon = parsed.kind === 'obsidian' ? BookOpen : parsed.kind === 'web' ? Globe : FileText;
-    const source = 'sessionTitle' in material ? `会话：${material.sessionTitle}` : undefined;
-    const content = <><Icon size={16}/><span><strong>{title}</strong><small>{parsed.detail}</small></span>{parsed.href && <ExternalLink size={12}/>}</>;
+    const origin = saved && parsed.kind==='file' ? snapshotOrigin(material.target,workspaceId) : undefined;
+    const source = 'sessionTitle' in material ? material.sessionTitle : origin && sessions.find(s=>s.id===origin.sessionId)?.title;
+    const detail = origin ? `快照 · ${source??origin.sessionId} · ${origin.relative}` : parsed.detail;
+    const content = <><Icon size={16}/><span><strong>{title}</strong><small>{detail}</small></span>{parsed.href && <ExternalLink size={12}/>}</>;
     return <div className="material-row" key={saved ? material.id : materialTargetKey(material.target)}>
       {parsed.kind === 'obsidian' && !saved
         ? <a className="material-link" href={parsed.href} title={source}>{content}</a>
@@ -123,8 +136,16 @@ export function NodeMaterials({node, workspaceId, cwd, sessions, readOnly, onCha
       {error && <p className="material-error" role="alert">{error}</p>}
     </section>
     <section className="node-detail-section node-materials" aria-label="产出区">
-      <div className="detail-section-heading"><h3>产出区{outputs.length > 0 && <span className="detail-count">{outputs.length}</span>}</h3></div>
-      {outputs.length ? <div className="node-material-list">{outputs.map(item => row(item, true))}</div> : <p className="quiet-note">从素材区挑选要保留的成果</p>}
+      <div className="detail-section-heading"><h3>产出区{outputCount > 0 && <span className="detail-count">{outputCount}</span>}</h3></div>
+      {outputCount ? <div className="node-material-list">
+        {replies.map(item=><div className="material-row" key={item.id}>
+          <button className="material-link" type="button" onClick={()=>onReply?.(item.id)} title={item.title}>
+            <BookmarkCheck size={16}/><span><strong>{item.title}</strong>
+              <small>{item.sourceMessage?.excerpt!==undefined?'会话选段':'会话回复'}</small></span><ChevronRight size={13}/>
+          </button>
+        </div>)}
+        {outputs.map(item=>row(item,true))}
+      </div> : <p className="quiet-note">可保留会话回复或从素材区加入成果。</p>}
     </section>
   </>;
 }

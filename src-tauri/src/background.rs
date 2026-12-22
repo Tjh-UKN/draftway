@@ -7,7 +7,7 @@ use std::{collections::HashMap, sync::{Arc, Mutex, atomic::{AtomicBool, Ordering
 fn now() -> u64 {chrono::Utc::now().timestamp_millis() as u64}
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
-pub enum Target {Session {#[serde(rename="sessionId")] session_id: String}, Report {url: String, file: String}, Workspace}
+pub enum Target {Pull {url:String}, Session {#[serde(rename="sessionId")] session_id: String}, Report {url: String, file: String}, Workspace}
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Notice {
@@ -43,6 +43,18 @@ impl Background {
         if self.store.maintenance.load(Ordering::SeqCst){return Err("正在恢复数据".into());}
         let (next, saved) = {let mut state = self.state.lock().map_err(error)?; let old = state.clone(); update(&mut state); state.revision += 1; state.error = None; let saved = self.commit(&state); if let Err(error) = &saved {*state = old; if !self.store.maintenance.load(Ordering::SeqCst){state.revision += 1; state.error=Some(format!("后台状态保存失败：{error}"));}} (state.clone(),saved)};
         (self.sink)(&next); saved
+    }
+    pub fn pr_notices(&self, updates: Vec<(String,String,String)>) -> Result<()> {
+        self.change(|state| {
+            for (url,title,body) in updates {
+                let id = format!("pr-{}", uuid::Uuid::new_v4());
+                state.notices.push(Notice {
+                    id:id.clone(), group:id, workspace_id:String::new(), title, body,
+                    target:Target::Pull{url}, read:false, at:now(), delivery:"pending".into(),
+                    delivery_error:None, retry_at:0,
+                });
+            }
+        })
     }
     pub fn mark_read(&self, ids: &[String]) -> Result<()> {self.change(|state| {for notice in &mut state.notices {if ids.contains(&notice.id) {notice.read = true;}}})}
     fn shell(&self) -> Option<Value> {workspace_state::load(&self.store).ok().flatten()}

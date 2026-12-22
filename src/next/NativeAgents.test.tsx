@@ -75,6 +75,21 @@ it('shares an active executor check and permits a retry after failure', async ()
   expect(invoke.mock.calls).toEqual([['agent_backends'], ['agent_backends']]);
 });
 
+it('opens the stored manager as a native session without starting a turn', async () => {
+  vi.stubGlobal('window', {});
+  vi.stubGlobal('document', {visibilityState:'visible', hasFocus:() => true});
+  let state = initialWorkbench();
+  const host = {current: null as AgentRuntime | null};
+  function Probe() {host.current = useNativeAgents(state, update => {state = update(state);}); return null;}
+  renderToStaticMarkup(<Probe/>);
+  invoke.mockResolvedValueOnce({id:'manager',workspaceId:'design',nodeId:null,backend:'pi',title:'AI 管家',
+    cwd:'C:\\work',sourceId:null,createdAt:1,revision:1,messages:[],runs:[],requests:[],error:null,workspaceManager:true});
+  await expect(host.current!.openWorkspaceManager('design','pi')).resolves.toBe('manager');
+  expect(invoke).toHaveBeenCalledExactlyOnceWith('agent_open_manager',{workspaceId:'design',backend:'pi'});
+  expect(state.sessions).toMatchObject([{id:'manager',workspaceId:'design',workspaceManager:true}]);
+  expect(state.runs).toEqual([]);
+});
+
 it('deduplicates model prefetches and skips work queued for a closed workspace', async () => {
   vi.stubGlobal('window', {});
   const host = {current: null as AgentRuntime | null};

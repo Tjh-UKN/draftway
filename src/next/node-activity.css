@@ -1,0 +1,34 @@
+.workspace-graph .graph-node .node-session-count.node-activity {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  max-width: calc(100% - 38px);
+  margin-block: -2px;
+  height: 17px;
+  font-size: 11px;
+  line-height: 1.2;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  color: var(--activity-color, var(--app-accent));
+  border-radius: 3px;
+}
+.workspace-graph .node-activity:is([data-activity="input"], [data-activity="paused"]) { --activity-color: var(--app-warning) }
+.workspace-graph .node-activity[data-activity="error"] { --activity-color: var(--app-danger) }
+.workspace-graph .node-activity[data-activity="running"] { --activity-color: var(--app-info) }
+.workspace-graph .node-activity > i {
+  flex: 0 0 6px;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentColor;
+}
+.workspace-graph .node-activity > span { overflow: hidden; text-overflow: ellipsis }
+.workspace-graph .node-activity > small { color: var(--app-muted); font-size: 10px }
+.workspace-graph .node-activity:hover > span { text-decoration: underline; text-underline-offset: 2px }
+.workspace-graph .node-activity:focus-visible { outline: 2px solid currentColor; outline-offset: 1px }
+.workspace-graph .graph-node .node-activity[data-compact] {
+  font-size: 14px;
+  font-weight: 600;
+}
+.workspace-graph .node-activity[data-compact] > i { flex-basis: 10px; height: 10px }
+.workspace-graph .node-activity[data-compact] > svg { display: none }

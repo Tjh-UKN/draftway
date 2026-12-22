@@ -4,7 +4,7 @@ export interface BackgroundState {revision: number; error: string | null; notice
 export function mergeBackground(state: WorkbenchState, incoming: BackgroundState): WorkbenchState {
   const notices = [...state.notices];
   for (const notice of incoming.notices) {
-    if (!state.spaces.some(space => space.id === notice.workspaceId)) continue;
+    if (notice.target?.kind !== 'pull' && !state.spaces.some(space => space.id === notice.workspaceId)) continue;
     const sessionId = notice.target?.kind === 'session' ? notice.target.sessionId : notice.sessionId;
     if (sessionId && !state.sessions.some(session => session.id === sessionId)) continue;
     const index = notices.findIndex(old => old.id === notice.id);

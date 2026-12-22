@@ -5,15 +5,18 @@ import {canStartQueuedMessage, pauseChatQueue} from './chat-queue';
 import type {ChatFile} from './session-files';
 
 export interface NativeSession {
+  worktree?: AgentSession['worktree'];
   id: string; workspaceId: string; nodeId: string | null; backend: NonNullable<AgentSession['agentId']>; title: string;
   cwd: string; sourceId: string | null; createdAt: number; revision: number; messages: Message[];
   runs: (Pick<Run, 'id' | 'state' | 'startedAt' | 'phase' | 'activity'> & {finishedAt: number | null; error: string | null; cancelRequested?: boolean; context?: string | null})[];
   requests: AgentRequest[]; error: string | null;
   effectiveModel?: string | null; effectiveEffort?: string | null;
   claudePermissionMode?: AgentSession['claudePermissionMode'];
+  workspaceManager?: boolean;
 }
 export function beginNativeSend(state: WorkbenchState, id: string, runId: string, text: string, at: number,
   retry = false, files: ChatFile[] = [], queued = false, continuation = false): WorkbenchState {
+  if (state.sessions.find(session=>session.id===id)?.worktree?.removed) return state;
   if (queued && !canStartQueuedMessage(state, id, runId)) return state;
   if (retry && !state.runs.some(run => run.id === runId && run.sessionId === id && run.state === 'failed' && run.pendingText === text)) return state;
   const agent = state.sessions.find(session => session.id === id)?.agentId;
@@ -61,6 +64,9 @@ export function mergeNativeSession(state: WorkbenchState, native: NativeSession,
     ? [...native.messages,{id:`${sending.id}-user`,role:'user' as const,text:sending.pendingText,at:sending.startedAt,
         ...(sending.pendingFiles?.length ? {files:sending.pendingFiles} : {})}] : native.messages;
   const session: AgentSession = {...old, id: native.id, workspaceId: native.workspaceId, nodeId, agentId: native.backend, integrationId: native.backend, title: native.title, messages: reuseMessages(old?.messages||[],messages), draft: old?.draft || '', createdAt: native.createdAt, unread: !visible && (!!changed.length || !!old?.unread), cwd: native.cwd, sourceId: native.sourceId, nativeRevision: native.revision, requests: native.requests, connectionError: native.error || undefined};
+  session.worktree = native.worktree;
+  if (native.worktree) session.parallelBatch=native.worktree.batch;
+  if(native.workspaceManager)session.workspaceManager=true;
   session.effectiveModel = native.effectiveModel ?? undefined;
   session.effectiveEffort = native.effectiveEffort ?? undefined;
   session.claudePermissionMode = native.claudePermissionMode;

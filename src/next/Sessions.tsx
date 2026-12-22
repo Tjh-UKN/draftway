@@ -1,6 +1,6 @@
 import {useCallback,useEffect,useId,useMemo,useRef,useState} from 'react';
-import {ChevronRight, CircleAlert, Files, LoaderCircle, MessageSquare, PanelsLeftRight, Terminal, Trash2} from 'lucide-react';
-import {latestRun, sessionNodeIds, statusNames, type AgentSession, type ClaudePermissionMode, type WorkbenchState} from './core';
+import {Layers, GitBranch, ChevronRight, CircleAlert, Files, FolderOpen,  LoaderCircle, MessageSquare, PanelsLeftRight, Terminal, Trash2} from 'lucide-react';
+import {latestRun, sessionNodeIds, statusNames, type AgentSession, type ClaudePermissionMode, type Message, type WorkbenchState} from './core';
 import {sessionAdapter} from './adapters';
 import {agentNames} from './integrations';
 import {modelCatalogDirectory, useAgentRuntime, type AgentModelOptions} from './NativeAgents';
@@ -10,7 +10,9 @@ import {SessionComposer,type SessionComposerHandle} from './SessionComposer';
 import {enqueueChatMessage} from './chat-queue';
 import type {ChatFile} from './session-files';
 import {SessionTranscript} from './SessionTranscript';
-import {RunActivity} from './RunActivity';
+import {LiveRunBar} from './RunActivity';
+import {BranchDialog,SessionReview,type Branch,type ReviewActions} from './SessionReview';
+import {Star} from './ui';
 import {AgentComposerOptions, ClaudePermissionPicker} from './AgentComposerOptions';
 import {isHtmlReport,openLocalReport} from './local-report';
 import CopyButton from '../CopyButton';
@@ -35,16 +37,24 @@ export function SessionRow({state, session, onOpen, history}: {state: WorkbenchS
   const provider=agentNames[session.agentId||'codex'];
   const preview=history&&session.messages.at(-1)?.text.trim().replace(/\s+/g,' ').slice(0,110);
   return <button className="session-row" type="button" onClick={onOpen}><MessageSquare size={17}/><span><strong>{session.title}</strong>
-    <small>{provider}{preview?` · ${preview}`:session.integrationId==='demo-agent'?' · 模拟':null}</small></span>
+    <small>{provider}{session.worktree?(session.worktree.removed?' · 已归档':' · 独立工作树'):null}{preview?` · ${preview}`:session.integrationId==='demo-agent'?' · 模拟':null}</small></span>
     <SessionStatus state={state} session={session}/>{!history&&<ChevronRight size={14}/>}</button>;
 }
-export function SessionView({state, session, change, onNode, onDelete, active = true, visible = true}: {state: WorkbenchState; session: AgentSession; change: ChangeState; onNode: (id?: string) => void; onDelete?: () => void; active?: boolean; visible?: boolean}) {
+export function SessionView({state, session, change, onNode, onDelete, active = true, visible = true, jump, review, onBranch, onBatch, onTreeReview, onKeep, keepNotice}: {keepNotice?:React.ReactNode;onKeep?:(sessionId:string,message:Message,excerpt?:string)=>void;onBatch?:(batch:string)=>void;onTreeReview?:(id:string)=>void;jump?:{id:string;token:number};review?:ReviewActions;onBranch?:(branch:Branch)=>void;state: WorkbenchState; session: AgentSession; change: ChangeState; onNode: (id?: string) => void; onDelete?: () => void; active?: boolean; visible?: boolean}) {
   const adapter = sessionAdapter(session.integrationId);
   const runtime = useAgentRuntime();
   const demo = session.integrationId === 'demo-agent';
   const hasModelOptions = Object.hasOwn(agentNames, session.integrationId);
-  const pi = session.integrationId === 'pi';
-  const hasNativeProgress = session.integrationId === 'codex' || pi;
+  const batch=session.worktree?.batch??session.parallelBatch??session.sourceBatch;
+  const batchSize=batch?state.sessions.filter(item=>(item.worktree?.batch??item.parallelBatch)===batch).length:0;
+  const removed=!!session.worktree?.removed;
+  const [reviewOpen,setReviewOpen]=useState(false);
+  const [fork,setFork]=useState<{id:string;messages:AgentSession['messages']}>();
+  const [origin,setOrigin]=useState<typeof jump>();
+  const openFork=useCallback((id:string)=>{
+    const live=runtime?.transcripts?.get(session.id);
+    setFork({id,messages:live&&live.revision>(session.nativeRevision??0)?live.messages:session.messages});
+  },[runtime?.transcripts,session.id,session.nativeRevision,session.messages]);
   const [modelOptions, setModelOptions] = useState<{scope: string; options?: AgentModelOptions; error?: string} | null>(null);
   const [optionsRetry, setOptionsRetry] = useState(0);
   const readModelOptions = runtime?.modelOptions;
@@ -56,7 +66,7 @@ export function SessionView({state, session, change, onNode, onDelete, active = 
   const unsentRuns = sessionRuns.filter(run => run.state === 'failed' && run.pendingText !== undefined);
   const directory = cwd && modelCatalogDirectory(cwd);
   const modelOptionsScope = JSON.stringify([id, backend, directory]);
-  const fetchOptions = hasModelOptions && !!session.nativeRevision && visible && !runtime?.readOnly;
+  const fetchOptions = !removed && hasModelOptions && !!session.nativeRevision && visible && !runtime?.readOnly;
   useEffect(() => {
     if (!readModelOptions || !fetchOptions) return;
     let active = true;
@@ -78,10 +88,11 @@ export function SessionView({state, session, change, onNode, onDelete, active = 
     return () => {active = false; void subscription.then(unlisten => unlisten()).catch(() => {});};
   }, [readModelOptions, fetchOptions, id, backend, directory, modelOptionsScope, optionsRetry]);
   const currentOptions = modelOptions?.scope === modelOptionsScope ? modelOptions : undefined;
-  const canSend = demo ? !!adapter : !!runtime && !runtime.readOnly && !!session.nativeRevision && !permissionPending;
+  const canSend = !removed && (demo ? !!adapter : !!runtime && !runtime.readOnly && !!session.nativeRevision && !permissionPending);
   const composer=useRef<SessionComposerHandle>(null);
   const surface=useRef<HTMLDivElement>(null);
   const addQuote=useCallback((text:string)=>composer.current?.quote(text),[]);
+  const insert=useCallback((text:string)=>composer.current?.insert(text),[]);
   const [width,setWidth]=useState(savedChatWidth);
   const widthControl=useId();
   const [widthMenu,setWidthMenu]=useState<{x:number;y:number;trigger:HTMLButtonElement}>();
@@ -95,6 +106,10 @@ export function SessionView({state, session, change, onNode, onDelete, active = 
   const canSteer=canSend&&hasModelOptions&&!!session.sourceId&&run?.state==='running'&&!run.stopping&&
     !session.requests?.length&&(run.phase==='executing'||run.phase==='responding');
   const space = state.spaces.find(s => s.id === session.workspaceId)!;
+  const keep = useCallback((message:Message,excerpt?:string)=>onKeep?.(session.id,message,excerpt),[onKeep,session.id]);
+  const keptIds = useMemo(()=>new Set(space.nodes.flatMap(({sourceMessage:source})=>
+    source?.sessionId===session.id && source.excerpt===undefined ? [source.messageId] : []
+  )),[space.nodes,session.id]);
   const nodeId = sessionNodeIds(session).find(id => space.nodes.some(node => node.id === id));
   const node = space.nodes.find(item => item.id === nodeId);
   const provider = agentNames[session.agentId || 'codex'];
@@ -134,7 +149,12 @@ export function SessionView({state, session, change, onNode, onDelete, active = 
         <Files size={13}/><span>{node.title}</span><ChevronRight size={12}/>
       </button>}
       <div className="session-context-actions">
-        {run&&run.state!=='succeeded'&&<SessionStatus state={state} session={session}/>}
+        <span className="session-context-tools"/>
+        {batch&&batchSize>0&&onBatch&&<button type="button" className="icon-button session-open-review" title={'查看同批 '+batchSize+' 个会话'}
+          aria-label="查看并行批次" onClick={()=>onBatch(batch)}><Layers size={15}/><span>{session.sourceBatch?'来源':'同批'} {batchSize}</span></button>}
+        {session.worktree&&onTreeReview&&(removed?<small title={session.worktree.branch}>已归档 · 只读</small>:<button type="button" className="icon-button session-open-review" title={'工作树审查 · '+session.worktree.branch} aria-label="工作树审查" onClick={()=>onTreeReview(session.id)}><GitBranch size={15}/><span>工作树</span></button>)}
+        {review&&<button type="button" className="icon-button session-open-review" title="会话审查 · 文件、上下文与对比" aria-label="会话审查" onClick={()=>setReviewOpen(true)}><FolderOpen size={15}/><span>审查</span></button>}
+        {run&&!busy&&run.state!=='succeeded'&&<SessionStatus state={state} session={session}/>}
         <button type="button" id={widthControl} className="icon-button" aria-label="会话宽度" title={chatWidths[width]} aria-haspopup="menu"
           aria-expanded={active&&!!widthMenu} onClick={event=>{
             const box=event.currentTarget.getBoundingClientRect();
@@ -149,11 +169,21 @@ export function SessionView({state, session, change, onNode, onDelete, active = 
         setWidth(value);
         try{localStorage.setItem('draftway-chat-width',value);}catch{/* The current pane still applies the preference. */}
       }}))} onClose={()=>setWidthMenu(undefined)}/>}
+    {reviewOpen&&review&&<SessionReview session={session} state={state} {...review} readOnly={!!runtime?.readOnly}
+      onJump={id=>{setReviewOpen(false);setOrigin({id,token:performance.now()});}} onInsert={canSend?insert:undefined} onClose={()=>setReviewOpen(false)}/>}
+    {fork&&onBranch&&<BranchDialog session={session} {...fork} onClose={()=>setFork(undefined)} onCreate={branch=>{setFork(undefined);onBranch(branch);}}/>}
     {linkError&&<p className="agent-error session-file-error" role="alert">{linkError}</p>}
-    <SessionTranscript session={session} store={runtime?.transcripts} provider={provider} demo={demo} active={active} visible={visible} onOpenLink={runtime?openLink:undefined} onOpenLocalPath={!demo&&runtime?openLocalPath:undefined} onQuote={canSend?addQuote:undefined} activityRuns={activityRuns} sendingMessageId={sendingMessageId}>
-      {firstMessage&&<div className="chat-empty"><span><MessageSquare size={23}/></span><h2>与 {provider} 开始对话</h2></div>}
-      {run && hasNativeProgress && (!sendingMessageId||run.stopping) && <RunActivity key={run.id} run={run}/>}
-      {!hasNativeProgress && run?.state === 'running' && (!sendingMessageId||run.stopping) && <div className="run-progress"><LoaderCircle size={15} className="spinning"/><span>{run.stopping ? '正在停止…' : '正在回复…'}</span></div>}
+    <SessionTranscript session={session} store={runtime?.transcripts} provider={provider} demo={demo} active={active} visible={visible} onOpenLink={runtime?openLink:undefined} onOpenLocalPath={!demo&&runtime?openLocalPath:undefined} onQuote={canSend?addQuote:undefined}
+      onKeep={onKeep?keep:undefined} keptIds={keptIds}
+      onReuse={canSend?insert:undefined} onFork={onBranch&&!session.worktree?openFork:undefined} jump={origin&&origin.token>(jump?.token??-1)?origin:jump}
+      activityRuns={activityRuns} sendingMessageId={sendingMessageId}>
+      {firstMessage&&<div className="chat-empty"><Star size={35}/><h2>{node?.title||'与 '+provider+' 开始对话'}</h2>
+        {canSend&&<div className="session-starters">{[
+          ['制定计划','请先梳理目标、约束和待确认事项，给出分步计划与验收标准。暂不修改文件。\n\n'],
+          ['分析问题','请分析以下问题，区分已知事实和假设，给出最小验证步骤。\n\n'],
+          ['审查改动','请检查当前工作目录的改动，按影响排序列出问题、证据和建议补充的测试。只读审查。\n\n'],
+        ].map(([label,prompt])=><button key={label} title={prompt} onClick={()=>insert(prompt)}>{label}</button>)}</div>}
+      </div>}
       {run?.state === 'needs_input' && demo && <div className="run-attention"><CircleAlert size={16}/><span>需要你的输入</span><button className="primary-button" disabled={!adapter} onClick={() => {const at = Date.now(); change(current => adapter!.resume(current, run.id, at));}}>继续模拟</button></div>}
       {(session.connectionError || (run?.pendingText === undefined && run?.error)) && <p className="agent-error" role="alert">{session.connectionError || run?.error}</p>}
       {unsentRuns.map(failed => {
@@ -179,18 +209,20 @@ export function SessionView({state, session, change, onNode, onDelete, active = 
       {run?.state === 'cancelled' && <p className="quiet-note">本轮已停止。</p>}
       {run?.context && <details className="artifact"><summary>本轮引用的节点与材料</summary><pre className="material-text">{run.context}</pre></details>}
     </SessionTranscript>
+    {keepNotice}
     {permissionError && <p className="agent-error" role="alert">{permissionError}</p>}
+    {visible&&run&&<LiveRunBar run={run} session={session} store={runtime?.transcripts}/>}
     <SessionComposer key={session.id} ref={composer} dropSurface={surface} session={session} change={change} active={active&&visible} busy={busy} stopping={!!run?.stopping}
-      disabled={demo?!adapter:!runtime||!!runtime.readOnly} canSend={canSend} onSend={send} onStop={stop} queueEnabled={!demo}
+      disabled={removed||(demo?!adapter:!runtime||!!runtime.readOnly)} canSend={canSend} onSend={send} onStop={stop} queueEnabled={!demo}
       onSteer={canSteer&&runtime?(text,files,queued)=>runtime.steer(session.id,run.id,text,files,queued):undefined}
       request={!demo&&runtime&&!runtime.readOnly&&!!session.requests?.length&&session.requests.map(request=><SessionRequest key={request.id} request={request} onRespond={answer=>runtime.respond(session.id,request.id,answer)}/>)}
       options={runtime && hasModelOptions && <>
         {backend === 'claude' && <ClaudePermissionPicker mode={session.claudePermissionMode} pending={permissionPending}
-          disabled={!!runtime.readOnly || !session.nativeRevision} onSelect={mode=>void selectPermissionMode(mode)}/>}
+          disabled={removed || !!runtime.readOnly || !session.nativeRevision} onSelect={mode=>void selectPermissionMode(mode)}/>}
         <AgentComposerOptions provider={provider} options={currentOptions?.options}
         error={currentOptions?.error ?? (runtime.readOnly ? '会话为只读' : !session.nativeRevision ? session.connectionError : undefined)}
         model={session.selectedModel} effort={session.selectedEffort} effectiveModel={session.effectiveModel} effectiveEffort={session.effectiveEffort}
-        disabled={!!runtime.readOnly || !session.nativeRevision}
+        disabled={removed || !!runtime.readOnly || !session.nativeRevision}
         onSelect={(model, effort)=>change(current=>({
           ...current,
           sessions:current.sessions.map(item=>item.id===session.id ? {...item,selectedModel:model,selectedEffort:effort} : item),

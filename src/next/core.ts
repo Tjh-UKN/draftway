@@ -1,5 +1,5 @@
 import {isChatFiles, type ChatFile} from './session-files';
-import {isTask, newSpace, parseState, seedState, syncTaskProgress, taskChildren, type DesignState, type MindNode, type Space} from './model';
+import {descendants, isTask, newSpace, parseState, seedState, syncTaskProgress, taskChildren, type DesignState, type MindNode, type Space} from './model';
 import type {WidgetWindowRect} from '../workspace-layout';
 import type {LayoutTemplate} from './composition';
 import {parseIntegration,type ExternalIntegration} from './integration-manifest';
@@ -30,11 +30,14 @@ export interface Workspace extends Space {
 export interface Message {id: string; role: 'user' | 'assistant'; text: string; at: number; files?: ChatFile[]}
 export type ClaudePermissionMode = 'default' | 'acceptEdits' | 'auto' | 'plan';
 export interface AgentSession {
+  worktree?: import('./worktrees').WorktreeInfo;
+  parallelBatch?: string;
+  sourceBatch?: string;
   id: string; workspaceId: string; nodeId: string | null; integrationId: string;
   title: string; messages: Message[]; draft: string; unread: boolean; createdAt: number;
   draftFiles?: ChatFile[];
   agentId?: 'codex' | 'claude' | 'pi'; linkedNodeIds?: string[];
-  cwd?: string; sourceId?: string | null; nativeRevision?: number; requests?: AgentRequest[]; connectionError?: string;
+  cwd?: string; sourceId?: string | null; nativeRevision?: number; requests?: AgentRequest[]; connectionError?: string; workspaceManager?: boolean;
   selectedModel?: string; selectedEffort?: string;
   effectiveModel?: string; effectiveEffort?: string;
   claudePermissionMode?: ClaudePermissionMode;
@@ -67,7 +70,7 @@ export interface Run {
   activity?: RunActivity[];
 }
 export interface Artifact {id: string; sessionId: string; runId: string; title: string; text: string}
-export type NoticeTarget = {kind: 'session'; sessionId: string} | {kind: 'report'; url: string; file: string} | {kind: 'workspace'};
+export type NoticeTarget = {kind: 'pull'; url: string} | {kind: 'session'; sessionId: string} | {kind: 'report'; url: string; file: string} | {kind: 'workspace'};
 export interface Notice {id: string; runId?: string; workspaceId: string; sessionId?: string; target?: NoticeTarget; title: string; body?: string; read: boolean; at: number}
 export function reviewUrl(value: string): string | null {
   try {const url = new URL(value.trim()); return url.protocol === 'http:' && /^(localhost|127(?:\.\d{1,3}){3}|\[::1\])$/.test(url.hostname) && !url.username && !url.password && !url.search && !url.hash && url.pathname === '/' ? url.href : null;} catch {return null;}
@@ -112,11 +115,14 @@ export function editNodeBody(state: WorkbenchState, workspaceId: string, nodeId:
   if (!node || node.body === body) return state;
   return updateWorkspace(state, workspaceId, w => ({...w, nodes: w.nodes.map(n => n.id === nodeId ? {...n, body} : n)}));
 }
-export function addSubtask(state: WorkbenchState, workspaceId: string, parentId: string, id: string): WorkbenchState {
+export function addSubtask(state: WorkbenchState, workspaceId: string, parentId: string, id: string, tabId?: string): WorkbenchState {
   const space = state.spaces.find(w => w.id === workspaceId);const parent = space?.nodes.find(n => n.id === parentId);
   if (!space || !parent || space.nodes.length >= 250 || space.nodes.some(n => n.id === id)) return state;
   const child: MindNode = {id, parentId, side: parent.side, kind: 'idea', title: '新节点', body: '', task: true, progress: 0, due: ''};
-  return updateWorkspace(state, workspaceId, w => ({...w, nodes: [...w.nodes.map(n => n.id === parentId ? {...n, task: true} : n), child]}));
+  return updateWorkspace(state, workspaceId, w => {
+    const next = {...w, nodes: [...w.nodes.map(n => n.id === parentId && !n.sourceMessage ? {...n, task: true} : n), child]};
+    return tabId === undefined ? next : updateMapGraph(next, graphAfterAddingChild(w, tabId, parentId, id), tabId);
+  });
 }
 export function setTaskProgress(state: WorkbenchState, workspaceId: string, nodeId: string, progress: number): WorkbenchState {
   const space = state.spaces.find(w => w.id === workspaceId);const node = space?.nodes.find(n => n.id === nodeId);
@@ -130,6 +136,12 @@ export function mapGraph(space: Workspace, tabId = 'workspace'): GraphState {
 export function updateMapGraph(space: Workspace, graph: GraphState, tabId = 'workspace'): Workspace {
   if (tabId === 'workspace') return {...space, graph};
   return {...space, dock: {...space.dock, tabs: space.dock.tabs.map(tab => tab.id === tabId && tab.kind === 'map' ? {...tab, graph} : tab)}};
+}
+function graphAfterAddingChild(space: Workspace, tabId: string, parentId: string, childId: string): GraphState {
+  const graph = mapGraph(space, tabId);
+  const focusId = graph.focusId;
+  const inFocus = !focusId || focusId === parentId || descendants(space.nodes, focusId).some(node => node.id === parentId);
+  return {...graph, selectedId: childId, focusId: inFocus ? focusId : null, collapsed: graph.collapsed.filter(id => id !== parentId)};
 }
 export function openMapTab(space: Workspace, groupId: string, id: string): Workspace {
   return {...space, dock: openDockTab(space.dock, {id, kind: 'map', title: '思维导图', graph: emptyGraph()}, groupId)};
@@ -159,8 +171,7 @@ export function createMapNode(state: WorkbenchState, workspaceId: string, parent
   const space = state.spaces.find(w => w.id === workspaceId);
   if (!space || !space.dock.tabs.some(t => t.id === tabId && t.kind === 'map') || space.nodes.length >= 250 || !space.nodes.some(n => n.id === parentId) || space.nodes.some(n => n.id === id)) return state;
   return updateWorkspace(state, workspaceId, w => {
-    const graph = mapGraph(w, tabId);
-    return updateMapGraph({...w, nodes: [...w.nodes, {id, parentId, side: 1, kind: 'idea', title: '新节点', body: '', progress: 0, due: ''}]}, {...graph, selectedId: id, focusId: null, collapsed: graph.collapsed.filter(value => value !== parentId), camera: null}, tabId);
+    return updateMapGraph({...w, nodes: [...w.nodes, {id, parentId, side: 1, kind: 'idea', title: '新节点', body: '', progress: 0, due: ''}]}, graphAfterAddingChild(w, tabId, parentId, id), tabId);
   });
 }
 export function addSurface(space: Workspace, surface: Surface): Workspace {
@@ -315,7 +326,11 @@ export function applyRunMapChange(state: WorkbenchState, runId: string, at: numb
     return {...node, ...(run.mapAction === 'update' ? {body: `${node.body}${node.body ? '\n\n' : ''}${text}`} : {}), updates: [...(node.updates || []), {id: `${run.id}-map`, text, at, sessionId: session.id}]};
   })}));
 }
-export const latestRun = (state: WorkbenchState, sessionId: string) => [...state.runs].reverse().find(r => r.sessionId === sessionId);
+export function latestRun(state: WorkbenchState, sessionId: string) {
+  for (let i = state.runs.length - 1; i >= 0; i--) {
+    if (state.runs[i].sessionId === sessionId) return state.runs[i];
+  }
+}
 export const statusNames: Record<RunState | 'idle', string> = {idle: '未开始', running: '运行中', needs_input: '需要输入', succeeded: '已完成', failed: '失败', cancelled: '已停止', interrupted: '已中断'};
 
 export function parseWorkbench(value: unknown): WorkbenchState {
@@ -361,6 +376,7 @@ export function parseWorkbench(value: unknown): WorkbenchState {
     if ((session.draftFiles !== undefined && !isChatFiles(session.draftFiles)) ||
         (session.queuedMessages !== undefined && !isChatQueue(session.queuedMessages)) ||
         (session.queuePaused !== undefined && typeof session.queuePaused !== 'boolean')) return fail();
+    if ([session.parallelBatch, session.sourceBatch].some(key=>key!==undefined && (typeof key!=='string' || !key || key.length>120))) return fail();
     const legacy = session as AgentSession & {codexModel?: string; codexEffort?: string};
     const modelOptions = [session.selectedModel, session.selectedEffort, session.effectiveModel, session.effectiveEffort, legacy.codexModel, legacy.codexEffort];
     if (modelOptions.some(option => option !== undefined && (typeof option !== 'string' || !option.trim() || option.length > 256))) return fail();
@@ -373,7 +389,7 @@ export function parseWorkbench(value: unknown): WorkbenchState {
       session.selectedEffort ??= legacy.codexEffort;
       delete legacy.codexEffort;
     }
-    if ((session.cwd !== undefined && typeof session.cwd !== 'string') || (session.sourceId != null && typeof session.sourceId !== 'string') || (session.nativeRevision !== undefined && (!Number.isInteger(session.nativeRevision) || session.nativeRevision < 1)) || (session.connectionError !== undefined && typeof session.connectionError !== 'string') || (session.requests !== undefined && (!Array.isArray(session.requests) || session.requests.some(request => !request || typeof request.id !== 'string' || typeof request.kind !== 'string' || typeof request.title !== 'string' || !request.payload || typeof request.payload !== 'object')))) return fail();
+    if ((session.cwd !== undefined && typeof session.cwd !== 'string') || (session.sourceId != null && typeof session.sourceId !== 'string') || (session.nativeRevision !== undefined && (!Number.isInteger(session.nativeRevision) || session.nativeRevision < 1)) || (session.connectionError !== undefined && typeof session.connectionError !== 'string') || (session.workspaceManager !== undefined && typeof session.workspaceManager !== 'boolean') || (session.requests !== undefined && (!Array.isArray(session.requests) || session.requests.some(request => !request || typeof request.id !== 'string' || typeof request.kind !== 'string' || typeof request.title !== 'string' || !request.payload || typeof request.payload !== 'object')))) return fail();
     if (!space || (session.nodeId !== null && !space.nodes.some(n => n.id === session.nodeId)) || typeof session.integrationId !== 'string' || typeof session.title !== 'string' || typeof session.draft !== 'string' || typeof session.unread !== 'boolean' || !Number.isFinite(session.createdAt) || !Array.isArray(session.messages) || !unique(session.messages) || session.messages.some(m => !['user', 'assistant'].includes(m.role) || typeof m.text !== 'string' || !Number.isFinite(m.at) || (m.files !== undefined && !isChatFiles(m.files)))) return fail();
     if ((session.agentId !== undefined && !['codex', 'claude', 'pi'].includes(session.agentId)) || (session.linkedNodeIds !== undefined && (!Array.isArray(session.linkedNodeIds) || session.linkedNodeIds.some(id => !space.nodes.some(n => n.id === id))))) return fail();
   }
@@ -387,8 +403,8 @@ export function parseWorkbench(value: unknown): WorkbenchState {
   for (const session of state.sessions) if (state.runs.filter(r => r.sessionId === session.id && ['running', 'needs_input'].includes(r.state)).length > 1) return fail();
   for (const artifact of state.artifacts) if (!state.runs.some(r => r.id === artifact.runId && r.sessionId === artifact.sessionId) || typeof artifact.title !== 'string' || typeof artifact.text !== 'string') return fail();
   for (const notice of state.notices) {
-    if (!state.spaces.some(s => s.id === notice.workspaceId) || typeof notice.title !== 'string' || typeof notice.read !== 'boolean' || !Number.isFinite(notice.at) || (notice.body !== undefined && typeof notice.body !== 'string')) return fail();
-    if (notice.target) {const target = notice.target; if (target.kind === 'session') {if (typeof target.sessionId !== 'string') return fail();} else if (target.kind === 'report') {if (typeof target.url !== 'string' || !reviewUrl(target.url) || typeof target.file !== 'string' || !/^round-[\w.-]+\.json$/.test(target.file) || target.file.includes('..')) return fail();} else if (target.kind !== 'workspace') return fail();}
+    if ((notice.target?.kind === 'pull' ? notice.workspaceId !== '' : !state.spaces.some(s => s.id === notice.workspaceId)) || typeof notice.title !== 'string' || typeof notice.read !== 'boolean' || !Number.isFinite(notice.at) || (notice.body !== undefined && typeof notice.body !== 'string')) return fail();
+    if (notice.target) {const target = notice.target; if (target.kind === 'session') {if (typeof target.sessionId !== 'string') return fail();} else if (target.kind === 'pull') {if (typeof target.url !== 'string' || !/^https:\/\/(?:github|gitcode)\.com\/[^?#\s]+\/(?:pull|merge_requests)\/\d+$/.test(target.url)) return fail();} else if (target.kind === 'report') {if (typeof target.url !== 'string' || !reviewUrl(target.url) || typeof target.file !== 'string' || !/^round-[\w.-]+\.json$/.test(target.file) || target.file.includes('..')) return fail();} else if (target.kind !== 'workspace') return fail();}
     else if (!state.sessions.some(s => s.id === notice.sessionId && s.workspaceId === notice.workspaceId) || !state.runs.some(r => r.id === notice.runId && r.sessionId === notice.sessionId)) return fail();
   }
   return state;

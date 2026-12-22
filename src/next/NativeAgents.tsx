@@ -36,6 +36,7 @@ export interface AgentRuntime {
   prefetchModelOptions: (backend: string, workspaceId: string, cwd?: string, signal?: AbortSignal) => Promise<void>;
   transcripts?:SessionTranscripts;
   create: (args: {id: string; workspaceId: string; nodeId: string | null; backend: string; title: string; cwd?: string}) => void;
+  openWorkspaceManager: (workspaceId: string, backend: string) => Promise<string>;
   send: ChatSend; stop: (id: string) => void; respond: (id: string, requestId: string, answer: unknown) => Promise<void>;
   steer: (id: string, runId: string, text: string, files: ChatFile[], queued?: QueuedMessage) => Promise<void>;
   chooseDirectory: () => Promise<string | null>;
@@ -58,12 +59,29 @@ export function useNativeAgents(_state: WorkbenchState, change: ChangeState, ena
   const currentState=useRef(_state);
   currentState.current=_state;
   const pendingCreates = useRef(new Map<string, Promise<unknown>>());
+  const pendingLinkedSessions = useRef(new Map<string, {session: NativeSession; sequence: number}>());
   const deleted = useRef(new Set<string>());
   const accept = useCallback((session: NativeSession) => {
     if (!alive.current || deleted.current.has(session.id)) return;
+    const state = currentState.current;
+    const pending = pendingLinkedSessions.current.get(session.id);
+    if (pending && pending.session.revision > session.revision) return;
+    const operation = session.id.startsWith('worker-') && session.nodeId?.match(/^(?:subtask-(\d+)-\d+|artifact-(\d+))$/);
+    const sequence = operation ? Number(operation[1] || operation[2]) : 0;
+    const space = state.spaces.find(space => space.id === session.workspaceId);
+    if (space && sequence > (state.graphCursor || 0) && !space.nodes.some(node => node.id === session.nodeId)) {
+      pendingLinkedSessions.current.set(session.id, {session, sequence});
+      return;
+    }
+    pendingLinkedSessions.current.delete(session.id);
     const messages = transcripts.replace(session.id, session.revision, session.messages);
     change(old => deleted.current.has(session.id) ? old : mergeNativeSession(old, {...session, messages}, visible.current && document.visibilityState === 'visible' && document.hasFocus(), false));
   }, [change, transcripts]);
+  useEffect(() => {
+    for (const {session, sequence} of pendingLinkedSessions.current.values()) {
+      if (sequence <= (_state.graphCursor || 0) || !_state.spaces.some(space => space.id === session.workspaceId)) accept(session);
+    }
+  }, [_state.graphCursor, _state.spaces, accept]);
   const failure=useCallback((id: string, error: unknown) => {if (alive.current) change(old => ({...old, sessions: old.sessions.map(session => session.id === id ? {...session, connectionError: String(error)} : session)}));},[change]);
   const refreshBackends = useCallback(() => {
     if (backendRequest.current) return backendRequest.current;
@@ -110,6 +128,11 @@ export function useNativeAgents(_state: WorkbenchState, change: ChangeState, ena
     return () => {alive.current = false;transcripts.clear(); window.removeEventListener('focus', refresh);for(const listening of [listener,streaming])void listening.then(off => off()).catch(() => {});};
   }, [native, enabled,accept,failure,transcripts,refreshBackends]);
   const runtime=useMemo<AgentRuntime>(()=>({backends, backendScan, refreshBackends, modelOptions, prefetchModelOptions, error, transcripts,
+    async openWorkspaceManager(workspaceId, backend) {
+      const session = await invoke<NativeSession>('agent_open_manager', {workspaceId, backend});
+      accept(session);
+      return session.id;
+    },
     create(args) {
       const pending = invoke<NativeSession>('agent_create', {...args, cwd: args.cwd || null}).then(accept)
         .catch(error => failure(args.id, error)).finally(() => pendingCreates.current.delete(args.id));
@@ -123,6 +146,7 @@ export function useNativeAgents(_state: WorkbenchState, change: ChangeState, ena
         const removed = await invoke<string[]>('agent_delete', {ids, workspaceId: workspaceId ?? null});
         for (const id of new Set([...ids, ...removed])) {
           deleted.current.add(id);
+          pendingLinkedSessions.current.delete(id);
           transcripts.remove(id);
         }
       } finally {

@@ -104,7 +104,7 @@
   font-weight: 600;
   letter-spacing: .15px;
 }
-.workspace-list { gap: 2px; scrollbar-width: thin; scrollbar-color: var(--app-divider) transparent; }
+.workspace-list { gap: 2px; padding-block: 3px; scroll-padding-block: 3px; scrollbar-width: thin; scrollbar-color: var(--app-divider) transparent; }
 .workspace-list .workspace-sidebar-row { height: 32px; border-radius: 6px; font-size: 13px; }
 .workspace-list .workspace-sidebar-row > button,
 .workspace-list .workspace-sidebar-row.editing { gap: 8px; padding-inline: 9px; }
@@ -286,6 +286,7 @@
 .inspector-node-actions { gap: 1px; }
 .dock-scene .inspector-scroll { padding: 14px 14px 22px; scrollbar-width: thin; scrollbar-color: var(--app-divider) transparent; }
 .inspector-scroll .node-detail-kind { display: flex; align-items: center; gap: 6px; margin-bottom: 5px; color: var(--app-muted); font-size: 11px; }
+.inspector-scroll .node-detail-summary .node-detail-kind { margin-bottom: 0; }
 .inspector-scroll .node-detail-title { margin: 0 0 10px; font-size: 17px; font-weight: 650; line-height: 1.4; }
 .inspector-scroll .node-body-editor {
   margin: 0 0 12px;

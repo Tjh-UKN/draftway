@@ -7,6 +7,15 @@ export type NodeSelection=string|string[];
 const selectionIds=(value:NodeSelection)=>typeof value==='string'?[value]:value;
 function topNodes(nodes:MindNode[],selection:NodeSelection,excludeRoot=false){const selected=new Set(selectionIds(selection).filter(id=>!excludeRoot||nodes.find(n=>n.id===id)?.parentId));return nodes.filter(node=>{if(!selected.has(node.id))return false;let parent=node.parentId;while(parent){if(selected.has(parent))return false;parent=nodes.find(n=>n.id===parent)?.parentId||null;}return true;});}
 export const branchIds=(nodes:MindNode[],id:string)=>new Set([id,...descendants(nodes,id).map(node=>node.id)]);
+export function setNodeCompletion(state: WorkbenchState, workspaceId: string, nodeId: string, completed: boolean): WorkbenchState {
+  const space = state.spaces.find(w => w.id === workspaceId);
+  const node = space?.nodes.find(n => n.id === nodeId);
+  const status = completed ? 'completed' : undefined;
+  if (!node || node.status === status) return state;
+  return updateWorkspace(state, workspaceId, w => ({
+    ...w, nodes: w.nodes.map(n => n.id === nodeId ? {...n, status} : n),
+  }));
+}
 export function repairNodeReferences(state:WorkbenchState,workspaceId:string):WorkbenchState {
   const space=state.spaces.find(w=>w.id===workspaceId);if(!space)return state;
   const ids=new Set(space.nodes.map(n=>n.id));
@@ -64,6 +73,9 @@ export function pasteMapBranch(state:WorkbenchState,workspaceId:string,parentId:
   if(space.nodes.length+nodes.length>250)throw Error('工作区最多 250 个节点，本次粘贴未执行。');
   if(ids.length!==nodes.length||new Set(ids).size!==ids.length||ids.some(id=>space.nodes.some(n=>n.id===id)))throw Error('粘贴节点标识无效。');
   const mapping=new Map(nodes.map((n,i)=>[n.id,ids[i]]));
-  const copied=nodes.map(n=>{const {sourceArtifactId:_source,updates:_updates,...copy}=n;return {...copy,kind:n.kind==='root'?'idea' as const:n.kind,id:mapping.get(n.id)!,parentId:mapping.get(n.parentId||'')||parentId,side:parent.side};});
-  return updateWorkspace(state,workspaceId,w=>updateMapGraph({...w,nodes:[...w.nodes,...copied]},{...mapGraph(w,tabId),collapsed:mapGraph(w,tabId).collapsed.filter(id=>id!==parentId),camera:null},tabId));
+  const copied=nodes.map(n=>{const {sourceArtifactId:_source,sourceMessage:_message,updates:_updates,decisions:_decisions,references:_references,...copy}=n;return {...copy,kind:n.kind==='root'?'idea' as const:n.kind,id:mapping.get(n.id)!,parentId:mapping.get(n.parentId||'')||parentId,side:parent.side};});
+  return updateWorkspace(state,workspaceId,w=>{
+    const graph = mapGraph(w,tabId);
+    return updateMapGraph({...w,nodes:[...w.nodes,...copied]}, {...graph,collapsed:graph.collapsed.filter(id=>id!==parentId)}, tabId);
+  });
 }

@@ -10,8 +10,23 @@ it('stopping a turn cannot turn the clicked button into a native form submission
   for(const busy of [true,false]){
     const html=renderToStaticMarkup(<SessionComposer session={state.sessions[0]} change={()=>{}} active={false} busy={busy} stopping={false} disabled={false} canSend onSend={()=>{}} onStop={()=>{}}/>);
     const buttons=html.match(/<button\b[^>]*>/g)||[];
-    expect(buttons.length).toBe(1);
+    expect(buttons.filter(button=>/aria-label="(发送消息|停止生成)"/.test(button))).toHaveLength(1);
+    expect(html).toContain(`aria-label="${busy?'停止生成':'发送消息'}"`);
+    expect(html).toContain('aria-label="展开输入框"');
+    expect(html).toContain('aria-label="快捷指令"');
     expect(buttons.every(button=>button.includes('type="button"'))).toBe(true);
+  }
+});
+
+it('keeps the queue controllable without interrupting an active turn',()=>{
+  const state=createSession(initialWorkbench(),'design',null,'chat',1);
+  for(const queuePaused of [false,true]){
+    const session={...state.sessions[0],queuedMessages:[{id:'queued',text:'下一轮'}],queuePaused};
+    const html=renderToStaticMarkup(<SessionComposer session={session} change={()=>{}} active busy stopping={false}
+      disabled={false} canSend queueEnabled onSend={()=>{}} onStop={()=>{}}/>);
+    expect(html).toContain(queuePaused?'继续发送':'暂停队列');
+    expect(html).toContain('aria-label="停止生成"');
+    expect(html).toContain('下一轮');
   }
 });
 

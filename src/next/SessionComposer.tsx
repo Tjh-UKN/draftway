@@ -1,18 +1,20 @@
-import {memo,useCallback,useEffect,useImperativeHandle,useLayoutEffect,useRef,useState,type ReactNode,type Ref,type RefObject} from 'react';
-import {ArrowUp,Clock3,CornerDownRight,GripVertical,Pencil,Play,Square,Trash2} from 'lucide-react';
+import {memo,useCallback,useEffect,useId,useImperativeHandle,useLayoutEffect,useRef,useState,type KeyboardEvent,type ReactNode,type Ref,type RefObject} from 'react';
+import {ArrowUp,ChevronDown,Clock3,CornerDownRight,GripVertical,Maximize2,Minimize2,Pause,Pencil,Play,Square,SquareSlash,Trash2} from 'lucide-react';
 import type {AgentSession} from './core';
 import type {ChangeState} from './Sessions';
 import {changeQueuedMessage,moveQueuedMessage,pauseChatQueue,resumeChatQueue,type QueuedMessage} from './chat-queue';
 import {useSessionFiles} from './SessionFiles';
 import type {ChatFile} from './session-files';
 import {draftKey} from './session-local-state';
+import {insertCommand,matchingCommands,slashRange,type CommandRange,type ComposerCommand} from './composer-commands';
 import './session-queue.css';
+import './composer-tools.css';
 
 const noFiles:ChatFile[]=[];
 const draftLimit=20000;
 function readDraft(session:AgentSession){try{return localStorage.getItem(draftKey(session.id))??session.draft;}catch{return session.draft;}}
 
-export interface SessionComposerHandle {quote: (text: string) => void}
+export interface SessionComposerHandle {quote: (text: string) => void; insert: (text:string) => void}
 
 export const SessionComposer=memo(function SessionComposer({ref,session,change,active,busy,stopping,disabled,canSend,onSend,onStop,onSteer,options,queueEnabled=false,request,dropSurface}:{
   ref?:Ref<SessionComposerHandle>;
@@ -26,6 +28,11 @@ export const SessionComposer=memo(function SessionComposer({ref,session,change,a
 }){
   const [draft,setDraft]=useState(()=>readDraft(session));
   const [draftError,setDraftError]=useState('');
+  const [expanded,setExpanded]=useState(false);
+  const [queueFolded,setQueueFolded]=useState(false);
+  const [command,setCommand]=useState<CommandRange|null>(null);
+  const [commandIndex,setCommandIndex]=useState(0);
+  const commandsId=useId(), queueId=useId();
   const [steerError,setSteerError]=useState('');
   const [steerPending,setSteerPending]=useState(false);
   const steering=useRef(false);
@@ -37,6 +44,9 @@ export const SessionComposer=memo(function SessionComposer({ref,session,change,a
   const messages=session.queuedMessages??[];
   const queueing=queueEnabled&&(busy||messages.length>0);
   const emptyDraft=!draft.trim()&&!files.length;
+  const commands=active&&command&&!disabled&&!steerPending?matchingCommands(command.query):[];
+  const menuOpen=commands.length>0;
+  const expandLabel=expanded?'收起输入框':'展开输入框';
   const [editing,setEditing]=useState<{id:string;wasPaused:boolean}|null>(null);
   const dragging=useRef<string|null>(null);
   const [dropTarget,setDropTarget]=useState<string|null>(null);
@@ -44,22 +54,31 @@ export const SessionComposer=memo(function SessionComposer({ref,session,change,a
     change(state=>({...state,sessions:state.sessions.map(item=>item.id===session.id?{...item,draftFiles}:item)}));
   },[change,session.id]);
   const updateDraft=useCallback((value:string)=>{
+    setCommand(null);
     local.current.value=value;local.current.dirty=true;setDraft(value);
     try{localStorage.setItem(draftKey(session.id),value);setDraftError('');}catch{setDraftError('草稿暂存在当前窗口，请勿关闭');}
   },[session.id]);
-  useImperativeHandle(ref,()=>({quote(text){
+  const replaceDraft=useCallback((text:string,caret=text.length)=>{
     const element=input.current;
     if(!element||disabled||composing.current||steering.current)return;
-    const {value}=local.current;
-    const start=value.length;
-    const available=draftLimit-start-(start?2:0);
-    if(available<=2){element.focus();return;}
-    const quoted=text.slice(0,available).split(/\r?\n/).map(line=>`> ${line}`).join('\n').slice(0,available);
-    const next=(value?value+'\n\n':'')+quoted;
+    element.focus({preventScroll:true});
+    if(text.length>draftLimit){
+      setSteerError(`未插入内容，超出 ${draftLimit} 字符上限。请缩短内容后重试。`);
+      return;
+    }
     historyIndex.current=null;
-    quoteCaret.current=next.length;
-    updateDraft(next);
-  }}),[disabled,updateDraft]);
+    setSteerError('');
+    if(text===local.current.value){element.setSelectionRange(caret,caret);return;}
+    quoteCaret.current=caret;
+    updateDraft(text);
+  },[disabled,updateDraft]);
+  useImperativeHandle(ref,()=>{
+    const insert=(text:string)=>{
+      const {value}=local.current;
+      replaceDraft(value&&text?value+'\n\n'+text:value||text);
+    };
+    return {insert,quote:text=>insert(text.split(/\r?\n/).map(line=>`> ${line}`).join('\n'))};
+  },[replaceDraft]);
   const fileControls=useSessionFiles({id:session.id,enabled:active&&!disabled&&queueEnabled&&canSend&&!steerPending,files,onChangeFiles:updateFiles,value:draft,onChangeValue:updateDraft,input,dropSurface});
   const flush=useCallback(()=>{
     if(!local.current.dirty)return;
@@ -70,7 +89,7 @@ export const SessionComposer=memo(function SessionComposer({ref,session,change,a
     });
   },[change,session.id]);
   useEffect(()=>{
-    if(!local.current.dirty&&session.draft!==local.current.committed){local.current={value:session.draft,committed:session.draft,dirty:false};setDraft(session.draft);try{localStorage.removeItem(draftKey(session.id));}catch{/* The canonical draft remains in workspace storage. */}}
+    if(!local.current.dirty&&session.draft!==local.current.committed){local.current={value:session.draft,committed:session.draft,dirty:false};setCommand(null);setDraft(session.draft);try{localStorage.removeItem(draftKey(session.id));}catch{/* The canonical draft remains in workspace storage. */}}
   },[session.draft]);
   useEffect(()=>{if(!local.current.dirty)return;const timer=setTimeout(flush,180);return()=>clearTimeout(timer);},[draft,flush]);
   useEffect(()=>{
@@ -82,14 +101,59 @@ export const SessionComposer=memo(function SessionComposer({ref,session,change,a
   useLayoutEffect(()=>{
     const element=input.current;
     if(!element)return;
-    element.style.height='0px';
-    element.style.height=`${Math.min(176,Math.max(48,element.scrollHeight))}px`;
-    if(quoteCaret.current!==null){element.focus();element.setSelectionRange(quoteCaret.current,quoteCaret.current);quoteCaret.current=null;}
-  },[draft]);
+    if(expanded)element.style.removeProperty('height');
+    const fit=()=>{
+      if(expanded||!element.clientWidth)return;
+      const top=element.scrollTop;
+      element.style.height='0px';
+      element.style.height=`${Math.min(176,Math.max(48,element.scrollHeight))}px`;
+      if(top)element.scrollTop=top;
+    };
+    fit();
+    if(quoteCaret.current!==null){
+      element.focus({preventScroll:true});
+      element.setSelectionRange(quoteCaret.current,quoteCaret.current);
+      if(quoteCaret.current===draft.length)element.scrollTop=element.scrollHeight;
+      quoteCaret.current=null;
+    }
+    if(!expanded&&element.parentElement){
+      let width=element.clientWidth;
+      const observer=new ResizeObserver(()=>{
+        if(width!==element.clientWidth){width=element.clientWidth;fit();}
+      });
+      observer.observe(element.parentElement);
+      return ()=>observer.disconnect();
+    }
+  },[draft,expanded,active]);
+  function toggleEditor(){
+    setCommand(null);setExpanded(!expanded);
+    input.current?.focus({preventScroll:true});
+  }
+  function chooseCommand(item:ComposerCommand){
+    if(!command)return;
+    const {text,caret}=insertCommand(local.current.value,command,item);
+    setCommand(null);
+    replaceDraft(text,caret);
+  }
+  function commandKey(event:KeyboardEvent<HTMLTextAreaElement>){
+    if(!menuOpen)return false;
+    if(event.key==='Escape')setCommand(null);
+    else if(event.key==='ArrowDown'||event.key==='ArrowUp'){
+      const next=(commandIndex+(event.key==='ArrowDown'?1:-1)+commands.length)%commands.length;
+      setCommandIndex(next);
+      document.getElementById(`${commandsId}-${next}`)?.scrollIntoView({block:'nearest'});
+    }else if((event.key==='Enter'||event.key==='Tab')&&!event.shiftKey){
+      if(!event.repeat)chooseCommand(commands[commandIndex]);
+    }else return false;
+    event.preventDefault();event.stopPropagation();
+    return true;
+  }
   function send(){
     const text=local.current.value;if((busy&&!queueing)||!canSend||(!text.trim()&&!files.length)||composing.current||steering.current)return;
     if(onSend(text,files)===false)return;
     setSteerError('');
+    setCommand(null);setExpanded(false);setDraftError('');
+    input.current?.focus({preventScroll:true});
     historyIndex.current=null;
     local.current={value:'',committed:'',dirty:false};setDraft('');try{localStorage.removeItem(draftKey(session.id));}catch{/* Workspace and provider records remain authoritative. */}
   }
@@ -139,12 +203,18 @@ export const SessionComposer=memo(function SessionComposer({ref,session,change,a
   function move(messageId:string,targetId:string,sendNow=false){
     if(canSend&&!editing&&!steering.current)change(state=>moveQueuedMessage(state,session.id,messageId,targetId,sendNow));
   }
-  return <div className="session-composer isolated-composer">
+  return <div className="session-composer isolated-composer" data-expanded={expanded||undefined}>
     {!!messages.length&&<section className="chat-queue" aria-label="消息队列">
-      <header><span role="status">{session.queuePaused?'队列已暂停':'排队中'} · {messages.length} 条</span>
-        {session.queuePaused&&<button type="button" className="text-button" disabled={!canSend||busy||!!editing||steerPending} onClick={()=>change(state=>resumeChatQueue(state,session.id))}>继续发送</button>}
+      <header>
+        <button type="button" className="composer-queue-heading" aria-expanded={!queueFolded} aria-controls={queueId} disabled={!!editing}
+          onClick={()=>setQueueFolded(!queueFolded)}><ChevronDown size={13}/>{session.queuePaused?'队列已暂停':'排队中'} · {messages.length} 条</button>
+        <button type="button" className="text-button" disabled={!canSend||!!editing||steerPending}
+          title={session.queuePaused?(busy?'本轮结束后继续按顺序发送':'继续按顺序发送'):'暂停后续消息，不中断当前执行'}
+          onClick={()=>change(state=>(session.queuePaused?resumeChatQueue:pauseChatQueue)(state,session.id))}>
+          {session.queuePaused?<><Play size={12}/>继续发送</>:<><Pause size={12}/>暂停队列</>}
+        </button>
       </header>
-      <ol>{messages.map((message,index)=><li key={message.id} data-drop-target={dropTarget===message.id||undefined}
+      <ol id={queueId} hidden={queueFolded}>{messages.map((message,index)=><li key={message.id} data-drop-target={dropTarget===message.id||undefined}
         onDragOver={event=>{if(dragging.current&&dragging.current!==message.id){event.preventDefault();event.dataTransfer.dropEffect='move';setDropTarget(message.id);}}}
         onDrop={event=>{if(dragging.current){event.preventDefault();move(dragging.current,message.id);}dragging.current=null;setDropTarget(null);}}>
         {editing?.id===message.id?<QueuedEditor id={session.id} message={message} enabled={canSend&&active} onFinish={(text,files)=>finishEdit(message,text,files)}/>:<>
@@ -164,17 +234,52 @@ export const SessionComposer=memo(function SessionComposer({ref,session,change,a
     </section>}
     {request&&<div className="composer-request">{request}</div>}
     <div className="composer-surface">
+    {expanded&&<div className="composer-writing-hint"><span>Enter 换行 · {queueing?'点击加入队列':'Ctrl+Enter 发送'}</span><span>{draft.length} / {draftLimit}</span></div>}
+    {draftError&&<p className="composer-steer-status" role="alert">{draftError}</p>}
     {steerError&&<p className="composer-steer-status" role="alert">{steerError}</p>}
     {steerPending&&<p className="composer-steer-status" role="status">正在确认插话…</p>}
     {fileControls.dropActive&&<div className="chat-file-drop-target" role="status">松开添加附件</div>}
     {fileControls.chips}
     {fileControls.suggestions}
-    <textarea ref={input} {...fileControls.textareaProps} aria-label="会话消息" aria-keyshortcuts={onSteer?'Control+Enter Control+Shift+Enter Meta+Enter Meta+Shift+Enter':undefined}
-      placeholder={queueing?'输入后续消息…':'输入消息…'} value={draft} maxLength={draftLimit} disabled={disabled} readOnly={steerPending} rows={2}
-      onBlur={()=>{fileControls.onBlur();flush();}} onCompositionStart={()=>{composing.current=true;}} onCompositionEnd={()=>{composing.current=false;}}
-      onChange={event=>{historyIndex.current=null;setSteerError('');updateDraft(event.target.value);}}
+    {menuOpen&&<div className="composer-commands">
+      <header><span>插入指令</span><small>↑↓ 选择 · Tab 插入 · Esc 取消</small></header>
+      <div id={commandsId} role="listbox" aria-label="快捷指令">{commands.map((item,index)=>
+        <div key={item.id} id={`${commandsId}-${index}`} role="option" aria-selected={index===commandIndex}
+          title={item.text} onMouseDown={event=>event.preventDefault()} onClick={()=>chooseCommand(item)}>
+          <item.icon size={15} aria-hidden="true"/><span>{item.label}</span><code>/{item.id}</code>
+        </div>)}</div>
+    </div>}
+    <textarea ref={input} {...fileControls.textareaProps} aria-label="会话消息" aria-keyshortcuts="Control+Shift+E Control+Enter Meta+Enter"
+      {...(menuOpen?{'aria-autocomplete':'list','aria-controls':commandsId,'aria-activedescendant':`${commandsId}-${commandIndex}`}:undefined)}
+      placeholder={queueing&&!expanded?'输入后续消息，Enter 加入队列':queueEnabled?'输入消息，/ 插入指令，@ 引用文件':'输入消息，/ 插入指令'} value={draft} maxLength={draftLimit} disabled={disabled} readOnly={steerPending} rows={2}
+      onBlur={()=>{fileControls.onBlur();setCommand(null);flush();}} onCompositionStart={()=>{composing.current=true;}} onCompositionEnd={()=>{composing.current=false;}}
+      onSelect={event=>{
+        fileControls.textareaProps.onSelect();
+        const field=event.currentTarget;
+        if(command&&field.value===draft&&(field.selectionEnd!==command.end||field.selectionStart!==command.end))setCommand(null);
+      }}
+      onPaste={event=>{
+        const text=event.clipboardData.getData('text/plain').replace(/\r\n?/g,'\n');
+        const {selectionStart,selectionEnd}=event.currentTarget;
+        if(draft.length+text.length-(selectionEnd-selectionStart)>draftLimit){
+          event.preventDefault();
+          setSteerError(`未粘贴，消息最多 ${draftLimit} 个字符。请分段粘贴或添加文件。`);
+        }
+      }}
+      onChange={event=>{
+        const {value,selectionStart,selectionEnd}=event.currentTarget;
+        historyIndex.current=null;setSteerError('');updateDraft(value);
+        if((event.nativeEvent as InputEvent).inputType!=='insertFromPaste'){
+          setCommandIndex(0);
+          setCommand(slashRange(value,selectionStart,selectionEnd));
+        }
+      }}
       onKeyDown={event=>{
         if(event.nativeEvent.isComposing||composing.current||event.nativeEvent.keyCode===229)return;
+        if(commandKey(event)||fileControls.handleKeyDown(event))return;
+        if(((event.metaKey||event.ctrlKey)&&event.shiftKey&&event.key.toLowerCase()==='e')||(expanded&&event.key==='Escape')){
+          event.preventDefault();event.stopPropagation();if(!event.repeat)toggleEditor();return;
+        }
         if(event.key==='Enter'&&(event.ctrlKey||event.metaKey)&&!event.altKey&&(busy||emptyDraft&&messages.length)){
           event.preventDefault();
           if(event.repeat||steering.current)return;
@@ -182,22 +287,37 @@ export const SessionComposer=memo(function SessionComposer({ref,session,change,a
           if((event.shiftKey||emptyDraft)&&!queued)return;
           if(onSteer)void steer(queued);
           else if(!busy&&queued)move(queued.id,messages[0].id,true);
-          else setSteerError('当前轮次暂不能插话。按 Enter 可加入队列。');
+          else setSteerError(queueEnabled?'当前轮次暂不能插话，可点击「加入队列」。':'当前轮次暂不能插话。');
           return;
         }
-        if(steering.current||fileControls.handleKeyDown(event))return;
+        if(steering.current)return;
         const field=event.currentTarget;
         if(!event.altKey&&!event.ctrlKey&&!event.metaKey&&!event.shiftKey&&
           ((event.key==='ArrowUp'&&field.selectionStart===field.selectionEnd&&(historyIndex.current!==null||!draft))||
            (event.key==='ArrowDown'&&field.selectionStart===field.selectionEnd&&historyIndex.current!==null))&&recall(event.key==='ArrowUp'?-1:1)){event.preventDefault();return;}
-        if(event.key==='Enter'&&!event.shiftKey){event.preventDefault();send();}
+        if(event.key==='Enter'&&!event.shiftKey&&(!expanded||event.ctrlKey||event.metaKey)){event.preventDefault();if(!event.repeat)send();}
       }}/>
-    <div className="composer-toolbar chat-composer-actions">{fileControls.picker}{options}<span className="composer-key-hint" role={draftError?'alert':undefined}>{draftError}</span>
+    <div className="composer-toolbar chat-composer-actions">
+      {fileControls.picker}
+      <button type="button" className="icon-button composer-command-trigger" disabled={disabled||steerPending} aria-label="快捷指令"
+        title="插入快捷指令（/）" aria-haspopup="listbox" aria-expanded={menuOpen} aria-controls={menuOpen?commandsId:undefined}
+        onMouseDown={event=>event.preventDefault()} onClick={()=>{
+          const field=input.current;if(!field)return;
+          field.focus({preventScroll:true});
+          if(menuOpen){setCommand(null);return;}
+          fileControls.onBlur();
+          setCommandIndex(0);
+          setCommand({start:field.selectionEnd,end:field.selectionEnd,query:''});
+        }}><SquareSlash size={16}/></button>
+      {options}<span className="composer-key-hint">{!expanded&&draft.length>draftLimit-1000?`${draft.length} / ${draftLimit}`:''}</span>
+      {onSteer&&(!emptyDraft||messages.length>0)&&<span className="composer-steer-hint">Ctrl+Enter 插话</span>}
+      <button type="button" className="icon-button composer-expand" disabled={disabled} aria-label={expandLabel} aria-expanded={expanded} title={`${expandLabel}（Ctrl+Shift+E）`}
+        onClick={toggleEditor}>{expanded?<Minimize2 size={15}/>:<Maximize2 size={15}/>}</button>
       {queueing&&<button type="button" className="outline-button chat-queue-add" disabled={emptyDraft||!canSend||steerPending} onClick={send}>加入队列</button>}
       {onSteer&&(!emptyDraft||steerPending)&&<button type="button" className="icon-button" title="插话（Ctrl+Enter）" aria-label="插话到当前轮次"
         disabled={!canSend||steerPending||!!editing} onClick={()=>void steer()}><CornerDownRight size={16}/></button>}
       {busy&&<button type="button" className="icon-button stop-button" disabled={disabled||stopping} aria-label="停止生成" title="停止生成" onClick={onStop}><Square size={13} fill="currentColor"/></button>}
-      {!busy&&!queueing&&<button type="button" className="send-button" aria-label="发送消息" title="发送消息（Enter） · 换行（Shift+Enter）" disabled={emptyDraft||!canSend||steerPending} onClick={send}><ArrowUp size={17}/></button>}
+      {!busy&&!queueing&&<button type="button" className="send-button" aria-label="发送消息" title={expanded?'发送消息（Ctrl+Enter） · 换行（Enter）':'发送消息（Enter） · 换行（Shift+Enter）'} disabled={emptyDraft||!canSend||steerPending} onClick={send}><ArrowUp size={17}/></button>}
     </div>
     </div>
   </div>;

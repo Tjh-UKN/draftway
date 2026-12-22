@@ -1,0 +1,32 @@
+query($cursor: String) {
+  viewer {
+    login
+    pullRequests(first: 25, after: $cursor, orderBy: {field: UPDATED_AT, direction: DESC}) {
+      totalCount
+      pageInfo { hasNextPage endCursor }
+      nodes {
+        number url title state isDraft updatedAt headRefOid headRefName baseRefName
+        additions deletions changedFiles mergeable mergeStateStatus reviewDecision
+        comments { totalCount }
+        repository { nameWithOwner }
+        commits(last: 1) {
+          nodes {
+            commit {
+              oid
+              statusCheckRollup {
+                state
+                contexts(first: 15) {
+                  totalCount
+                  nodes {
+                    ... on CheckRun { name status conclusion detailsUrl }
+                    ... on StatusContext { context state targetUrl }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

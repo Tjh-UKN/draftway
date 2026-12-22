@@ -34,9 +34,13 @@ export function SessionRequest({request, onRespond}: {request: AgentRequest; onR
   if (approval) {
     const command = typeof request.payload.command === 'string' ? request.payload.command : '';
     const cwd = typeof request.payload.cwd === 'string' ? request.payload.cwd : '';
+    const path = typeof request.payload.path === 'string' ? request.payload.path : '';
+    const detail = typeof request.payload.detail === 'string' ? request.payload.detail : '';
     content = <>
       {request.title!==command&&<p>{request.title}</p>}
       {command&&<pre><HighlightedCode source={command} language={/\b(?:powershell|pwsh)(?:\.exe)?\b/i.test(command)?'powershell':'bash'}/></pre>}
+      {path&&<pre aria-label="文件路径">{path}</pre>}
+      {detail&&<pre>{detail}</pre>}
       {cwd&&<small className="request-directory" title={cwd}>{cwd}</small>}
       <div className="agent-request-actions">
         <button type="button" className="outline-button" disabled={busy} onClick={()=>respond({decision:'decline'})}>拒绝</button>

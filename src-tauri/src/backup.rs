@@ -118,6 +118,7 @@ fn restore_inner(store:&Store,source:&Path,recovering:bool)->Result<()> {
             if !p.is_file() || fs::metadata(p).map_err(error)?.len()!=a.size {return Err("备份附件不完整".into());}
         }
         if shell.is_none()&&!agent_bundle {let current=store.db.lock().map_err(error)?;for key in ["workbench-shell-v2","background-runtime-v1"]{let value:Option<String>=current.query_row("SELECT value FROM metadata WHERE key=?1",[key],|r|r.get(0)).optional().map_err(error)?;if let Some(value)=value{check.execute("INSERT OR REPLACE INTO metadata(key,value) VALUES(?1,?2)",rusqlite::params![key,value]).map_err(error)?;}}
+            crate::tool_state::retain_for_legacy_restore(&current,&check)?;
             let operations=crate::map_ops::changes(&current,0)?;if !operations.is_empty(){check.execute_batch("CREATE TABLE IF NOT EXISTS map_operations(seq INTEGER PRIMARY KEY AUTOINCREMENT,id TEXT UNIQUE NOT NULL,data TEXT NOT NULL CHECK(json_valid(data)));").map_err(error)?;for op in operations{check.execute("INSERT OR REPLACE INTO map_operations(seq,id,data) VALUES(?1,?2,?3)",rusqlite::params![op.seq,op.id,serde_json::to_string(&op).map_err(error)?]).map_err(error)?;}}}
         drop(check);
         let protection=if recovering{BackupInfo{name:source.file_name().ok_or("保护备份路径无效")?.to_string_lossy().into(),created_at:String::new(),size:0}}else{create(store,"before-restore")?};

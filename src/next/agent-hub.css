@@ -1,0 +1,161 @@
+.shell-dialog.agent-hub {
+  width: min(808px, calc(100vw - 48px));
+  max-width: calc(100vw - 24px);
+  max-height: calc(100dvh - 24px);
+  padding: 14px 16px 0;
+  border-radius: 12px;
+  font-variant-numeric: tabular-nums;
+}
+.shell-dialog.agent-hub > header {margin: 0 0 10px 4px; border: 0; padding: 0}
+.shell-dialog.agent-hub h2 {font-size: 15px; font-weight: 600}
+.agent-hub .hub-tools,
+.agent-hub .hub-search,
+.agent-hub .hub-filters,
+.agent-hub .hub-foot,
+.agent-hub .hub-status {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.agent-hub .hub-search {
+  flex: 1;
+  min-width: 0;
+  height: 36px;
+  padding: 0 4px 0 11px;
+  color: var(--app-muted);
+  border: 1px solid var(--app-divider);
+  border-radius: 7px;
+}
+.agent-hub .hub-search:focus-within {border-color: var(--app-accent)}
+.shell-dialog.agent-hub .hub-search input:focus-visible {outline: none}
+.agent-hub .hub-search input {
+  flex: 1;
+  min-width: 0;
+  padding: 0;
+  background: none;
+  border: none;
+  outline: 0;
+  color: var(--app-text);
+}
+.agent-hub .hub-tools select {
+  height: 36px;
+  width: 160px;
+  padding: 0 8px;
+  font-size: 12px;
+  text-overflow: ellipsis;
+  color: var(--app-muted);
+}
+.agent-hub .hub-filters {
+  gap: 4px;
+  padding: 9px 0;
+  overflow-x: auto;
+}
+.agent-hub .hub-filters button {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  white-space: nowrap;
+  height: 28px;
+  border-radius: 6px;
+  font-size: 12px;
+  padding: 0 10px;
+  color: var(--app-muted);
+  outline-offset: -2px;
+}
+.agent-hub .hub-filters button span {font-size: 11px}
+.agent-hub .hub-filters button:hover,
+.agent-hub .hub-list button[role="option"]:hover {background: var(--app-hover)}
+.agent-hub .hub-filters button[aria-pressed="true"] {background: var(--app-accent); color: var(--app-accent-ink)}
+.agent-hub .hub-list {border-top: 1px solid var(--app-line); padding: 4px 0}
+.agent-hub .hub-list button[role="option"] {
+  width: 100%;
+  display: grid;
+  grid-template-columns: 80px minmax(0, 1fr) 20% 70px;
+  gap: 10px;
+  align-items: center;
+  height: clamp(40px, 10dvh - 22px, 54px);
+  text-align: left;
+  border-radius: 7px;
+  padding: 0 10px;
+  color: var(--app-muted);
+  font-size: 12px;
+  line-height: 1.45;
+}
+.agent-hub .hub-list button[aria-selected="true"] {background: var(--app-accent-soft)}
+.agent-hub .hub-main, .agent-hub .hub-context, .agent-hub .hub-meta {display: grid; min-width: 0}
+.agent-hub .hub-main > *, .agent-hub .hub-context > * {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.agent-hub .hub-main strong {
+  color: var(--app-text);
+  font-size: 13px;
+  font-weight: 550;
+}
+.agent-hub .hub-main i {
+  display: inline-block;
+  vertical-align: 2px;
+  width: 6px;
+  height: 6px;
+  background: var(--app-accent);
+  border-radius: 50%;
+  margin-right: 6px;
+}
+.agent-hub mark {color: var(--app-warning); background: var(--app-warning-bg); font-weight: 600}
+.agent-hub .hub-context span:last-child, .agent-hub .hub-meta {font-size: 11px; color: var(--app-faint)}
+.agent-hub .hub-meta {justify-items: end}
+.agent-hub .hub-meta span {display: flex; align-items: center; gap: 4px}
+.agent-hub .hub-status[data-status="error"] {color: var(--app-danger)}
+.agent-hub .hub-status[data-status="input"] {color: var(--app-warning)}
+.agent-hub .hub-status[data-status="running"] {color: var(--app-info)}
+.agent-hub .hub-status[data-status="done"] svg {color: var(--app-success)}
+.agent-hub .hub-foot {
+  min-height: 40px;
+  padding: 0 4px;
+  font-size: 11px;
+  color: var(--app-muted);
+  border-top: 1px solid var(--app-line);
+}
+.agent-hub .hub-foot > span:first-of-type {margin-right: auto}
+.agent-hub .hub-views {
+  display: flex;
+  border: 1px solid var(--app-line);
+  border-radius: 7px;
+  padding: 2px;
+  gap: 2px;
+}
+.agent-hub .hub-views button {
+  white-space: nowrap;
+  padding: 0 10px;
+  height: 30px;
+  border-radius: 5px;
+  color: var(--app-muted);
+  font-size: 12px;
+}
+.agent-hub .hub-views button:hover {background: var(--app-hover)}
+.agent-hub .hub-views button[aria-pressed="true"] {
+  color: var(--app-text);
+  background: var(--app-accent-soft);
+  font-weight: 600;
+}
+@media (max-width: 620px) {
+  .agent-hub .hub-tools {flex-wrap: wrap}
+  .agent-hub .hub-tools select {width: 34%; margin-left: auto}
+  .agent-hub .hub-search {order: 1; flex-basis: 100%}
+  .agent-hub .hub-foot > span:first-of-type {display: none}
+  .agent-hub .hub-foot > [role="status"] {margin-left: auto}
+}
+.agent-hub .hub-empty {
+  min-height: 120px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  font-size: 13px;
+  color: var(--app-muted);
+}
+.agent-hub .hub-empty .text-button {text-decoration: underline}
+@media (prefers-reduced-motion: reduce) {
+  .agent-hub .spinning {animation: none}
+}

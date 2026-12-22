@@ -7,6 +7,10 @@ use std::{collections::HashMap, fs, io::{BufRead, BufReader, Write}, path::{Path
 mod providers;
 #[path = "agent_process.rs"]
 mod process;
+#[path = "agent_materials.rs"]
+mod agent_materials;
+#[path = "worktrees.rs"]
+pub(crate) mod worktrees;
 #[path = "codex_feedback.rs"]
 mod feedback;
 #[path = "codex_options.rs"]
@@ -123,6 +127,10 @@ pub struct AgentSession {
     pub id: String, pub workspace_id: String, pub node_id: Option<String>, pub backend: String, pub title: String,
     pub cwd: String, pub source_id: Option<String>, pub created_at: u64, pub revision: u64,
     pub messages: Vec<Message>, pub runs: Vec<Run>, pub requests: Vec<Request>, pub error: Option<String>,
+    #[serde(default)]
+    pub workspace_manager: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worktree: Option<worktrees::Worktree>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub effective_model: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -166,16 +174,20 @@ impl ReaderOwner {
 struct Rpc {
     writer: Mutex<ChildStdin>, child: Mutex<Child>, pending: Arc<Mutex<HashMap<u64, mpsc::Sender<Value>>>>, serial: AtomicU64,
     backend: String,
+    pi_web: bool,
     ownership: process::Ownership,
     reader: Arc<ReaderOwner>,
     steering: Mutex<()>,
     pi_steer_dispatched: AtomicBool,
 }
+const PI_WEB_CONNECTION_FAILED: &str = "网页 ChatGPT 连接失败，请确认 Edge 中的 ChatGPT 已登录且页面可用";
+const PI_WEB_BUSY: &str = "网页 ChatGPT 正在被另一条 pi-web 会话使用。退出那条会话后可以重试。";
+
 impl Drop for Rpc {fn drop(&mut self) {self.ownership.group.stop(); if let Ok(child) = self.child.get_mut() {let _ = child.kill(); let _ = child.wait();}}}
 impl Rpc {
-    fn start(mut command: Command, backend: String, token: Option<String>, events: Option<(Weak<AgentHost>, String, String)>) -> Result<Arc<Self>> {
+    fn start(mut command: Command, backend: String, token: Option<String>, pi_web: bool, events: Option<(Weak<AgentHost>, String, String)>) -> Result<Arc<Self>> {
         let mut child = command.spawn().map_err(|e| format!("无法启动执行器：{e}"))?;
-        let ownership = match process::Ownership::attach(&child, token) {
+        let ownership = match process::Ownership::attach(&child, token, pi_web) {
             Ok(owner) => owner,
             Err(error) => {let _ = child.kill(); let _ = child.wait(); return Err(error);}
         };
@@ -184,11 +196,19 @@ impl Rpc {
         let stderr = child.stderr.take().ok_or("无法连接执行器错误流")?;
         // Drain diagnostics, without retaining provider configuration or credentials.
         let group = ownership.group.clone();
-        std::thread::spawn(move || {for line in BufReader::new(stderr).lines() {match line {Ok(line) => group.observe(&line), Err(_) => break,}}});
+        let (diagnostics, web_diagnostics) = mpsc::channel();
+        std::thread::spawn(move || {
+            let mut browser_busy = false;
+            for line in BufReader::new(stderr).lines().map_while(std::result::Result::ok) {
+                group.observe(&line);
+                browser_busy |= pi_web && line.contains("is using ChatGPT; not waiting (--busy fail)");
+            }
+            if pi_web {let _ = diagnostics.send(browser_busy);}
+        });
         let pending = Arc::new(Mutex::new(HashMap::new()));
         let reader = Arc::new(ReaderOwner {startup_run: events.as_ref().map(|(_, _, run)| run.clone()).unwrap_or_default(), ..Default::default()});
-        let rpc = Arc::new(Self {writer: Mutex::new(writer), child: Mutex::new(child), pending: pending.clone(), serial: AtomicU64::new(1), backend: backend.clone(), ownership,reader:reader.clone(),steering:Mutex::new(()),pi_steer_dispatched:AtomicBool::new(false)});
-        std::thread::spawn(move || read_protocol(stdout, pending, events, backend, reader));
+        let rpc = Arc::new(Self {writer: Mutex::new(writer), child: Mutex::new(child), pending: pending.clone(), serial: AtomicU64::new(1), backend: backend.clone(), pi_web, ownership,reader:reader.clone(),steering:Mutex::new(()),pi_steer_dispatched:AtomicBool::new(false)});
+        std::thread::spawn(move || read_protocol(stdout, pending, events, backend, pi_web.then_some(web_diagnostics), reader));
         Ok(rpc)
     }
     fn terminate(&self) {
@@ -204,10 +224,23 @@ impl Rpc {
         self.request_with_timeout(method, params, Duration::from_secs(if ["turn/interrupt", "interrupt", "abort"].contains(&method) {5} else {45}))
     }
     fn request_with_timeout(&self, method: &str, params: Value, timeout: Duration) -> Result<Value> {
+        self.request_while(method, params, timeout, None)
+    }
+    fn request_while(&self, method: &str, params: Value, timeout: Duration, active: Option<&dyn Fn() -> bool>) -> Result<Value> {
         let id = self.serial.fetch_add(1, Ordering::Relaxed);
         let (tx, rx) = mpsc::channel(); self.pending.lock().map_err(|e| e.to_string())?.insert(id, tx);
         if let Err(error) = self.write(providers::wire_request(&self.backend, id, method, params)) {self.pending.lock().unwrap().remove(&id); return Err(error);}
-        let reply = rx.recv_timeout(timeout); self.pending.lock().unwrap().remove(&id);
+        let deadline = Instant::now() + timeout;
+        let reply = loop {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            let Some(active) = active else {break rx.recv_timeout(remaining);};
+            if !active() || remaining.is_zero() {break Err(mpsc::RecvTimeoutError::Timeout);}
+            match rx.recv_timeout(remaining.min(Duration::from_millis(350))) {
+                Err(mpsc::RecvTimeoutError::Timeout) => continue,
+                reply => break reply,
+            }
+        };
+        self.pending.lock().unwrap().remove(&id);
         let reply = reply.map_err(|_| format!("{method} 未收到执行器响应"))?;
         if let Some(error) = reply.get("error") {return Err(error.get("message").and_then(Value::as_str).unwrap_or("执行器请求失败").to_string());}
         Ok(reply["result"].clone())
@@ -243,8 +276,12 @@ pub struct AgentHost {
     checkpoints: Mutex<HashMap<String, Checkpoint>>,
     transcript_sink:Mutex<Option<TranscriptSink>>,
     tools: Mutex<Option<WorkspaceTools>>,
+    materials: agent_materials::AgentMaterials,
+    manager_bridge: Mutex<Option<crate::workspace_manager::Bridge>>,
+    manager_creation: Mutex<()>,
     model_catalogs: Mutex<HashMap<ModelCatalogKey, ModelCatalogEntry>>,
     workspace_probe_gate: RwLock<()>,
+    worktree_gate: RwLock<()>,
     model_catalog_sink: Mutex<Option<ModelCatalogSink>>,
     claude_permission_gate: Mutex<()>,
     maintenance: AtomicBool,
@@ -278,7 +315,7 @@ impl AgentHost {
                 }
             }
         }
-        let host = Arc::new(Self {root, db: Mutex::new(db), sessions: Mutex::new(sessions), runtimes: Mutex::new(HashMap::new()), sink, checkpoints: Mutex::new(HashMap::new()), transcript_sink:Mutex::new(None),tools: Mutex::new(None),model_catalogs:Mutex::new(catalogs),workspace_probe_gate:RwLock::new(()),model_catalog_sink:Mutex::new(None),claude_permission_gate:Mutex::new(()),maintenance:AtomicBool::new(false)});
+        let host = Arc::new(Self {root, db: Mutex::new(db), sessions: Mutex::new(sessions), runtimes: Mutex::new(HashMap::new()), sink, checkpoints: Mutex::new(HashMap::new()), transcript_sink:Mutex::new(None),tools: Mutex::new(None),materials: Default::default(),manager_bridge:Mutex::new(None),manager_creation:Mutex::new(()),model_catalogs:Mutex::new(catalogs),workspace_probe_gate:RwLock::new(()),worktree_gate:RwLock::new(()),model_catalog_sink:Mutex::new(None),claude_permission_gate:Mutex::new(()),maintenance:AtomicBool::new(false)});
         for session in host.list()? {host.persist(&session)?;}
         let owner=Arc::downgrade(&host);
         std::thread::spawn(move || loop {std::thread::sleep(Duration::from_millis(33));let Some(host)=owner.upgrade() else {break;};host.flush_streams();});
@@ -301,6 +338,9 @@ impl AgentHost {
         let mut sessions=self.sessions.lock().map_err(|e|e.to_string())?;
         if self.maintenance.load(Ordering::SeqCst){return Err("正在恢复会话，请稍后重试".into());}
         let targets:Vec<String>=sessions.values().filter(|s|ids.contains(&s.id)||workspace_id==Some(s.workspace_id.as_str())).map(|s|s.id.clone()).collect();
+        if targets.iter().any(|id|sessions[id].worktree.as_ref().is_some_and(|tree|!tree.removed)) {
+            return Err("请先在会话的 Git 审查中处理并移除工作树，再删除会话或工作区。".into());
+        }
         if targets.iter().any(|id|sessions[id].runs.iter().any(|r|["running","needs_input"].contains(&r.state.as_str()))) {return Err("请先停止正在执行或等待输入的会话，再删除。".into());}
         let mut db=self.db.lock().map_err(|e|e.to_string())?;let tx=db.transaction().map_err(|e|e.to_string())?;
         for id in &targets {tx.execute("DELETE FROM agent_sessions WHERE id=?1",[id]).map_err(|e|e.to_string())?;}
@@ -321,16 +361,22 @@ impl AgentHost {
         Ok(())
     }
     pub fn configure_tools(&self, tools: WorkspaceTools) {if let Ok(mut config)=self.tools.lock(){*config=Some(tools);}}
+    pub fn configure_materials(&self, store: Arc<crate::store::Store>) { self.materials.configure(store); }
+    pub(crate) fn configure_manager(&self, bridge: crate::workspace_manager::Bridge) -> Result<()> {
+        *self.manager_bridge.lock().map_err(|e|e.to_string())? = Some(bridge);
+        Ok(())
+    }
     pub fn configure_transcript_sink(&self,sink:TranscriptSink){*self.transcript_sink.lock().unwrap()=Some(sink);}
     fn update(&self, id: &str, change: impl FnOnce(&mut AgentSession)) -> Result<AgentSession> {
         self.update_stream(id, false, change)?.ok_or_else(||"执行记录快照未发布".into())
     }
     fn update_stream(&self, id: &str, stream: bool, change: impl FnOnce(&mut AgentSession)) -> Result<Option<AgentSession>> {
-        let (snapshot, saved) = {
+        let (snapshot, saved, previous_run) = {
             let mut sessions = self.sessions.lock().map_err(|e| e.to_string())?;
             if self.maintenance.load(Ordering::SeqCst){return Err("正在恢复会话，请稍后重试".into());}
             let session = sessions.get_mut(id).ok_or("会话不存在")?;
             let phase = session.runs.last().and_then(|run| run.phase);
+            let previous_run = (!stream).then(|| session.runs.last().filter(|run| run.is_active()).map(|run| run.id.clone())).flatten();
             change(session); session.revision += 1;
             if let Some(run) = session.runs.last_mut() {run.settle_activity();}
             let mut clocks=self.checkpoints.lock().map_err(|e|e.to_string())?;let clock=clocks.entry(id.into()).or_default();
@@ -339,10 +385,14 @@ impl AgentHost {
             *clock=Checkpoint{saved_at:now(),base_revision:session.revision,..Default::default()};
             let saved = self.persist(session);
             if let Err(error) = &saved {session.error = Some(format!("执行记录保存失败：{error}")); session.requests.clear(); if let Some(run) = session.runs.last_mut() {run.state = "failed".into(); run.finished_at = Some(now()); run.error = session.error.clone(); run.settle_activity();}}
-            (Some(session.clone()), saved)
+            (Some(session.clone()), saved, previous_run)
         };
         if saved.is_err() {self.retire_runtime(id, None);}
-        if let Some(snapshot)=&snapshot{(self.sink)(snapshot);} saved?; Ok(snapshot)
+        if let Some(snapshot)=&snapshot {
+            if !stream { self.materials.observe(snapshot, previous_run.as_deref()); }
+            (self.sink)(snapshot);
+        }
+        saved?; Ok(snapshot)
     }
     fn flush_streams(&self){
         let mut frames=Vec::new();let mut snapshots=Vec::new();let mut failed=Vec::new();
@@ -373,17 +423,35 @@ impl AgentHost {
             }
             sink
         };
-        for id in failed{self.retire_runtime(&id, None);}
+        for id in failed{self.materials.discard(&id);self.retire_runtime(&id, None);}
         for snapshot in snapshots{(self.sink)(&snapshot);}
         if let Some(sink)=sink{for frame in frames{sink(&frame);}}
     }
     pub fn create(&self, id: String, workspace_id: String, node_id: Option<String>, backend: String, title: String, cwd: Option<String>) -> Result<AgentSession> {
+        self.create_with_role(id, workspace_id, node_id, backend, title, cwd, false)
+    }
+    pub(crate) fn open_manager(&self, workspace_id: String, backend: String, cwd: Option<String>) -> Result<AgentSession> {
+        if self.manager_bridge.lock().map_err(|e|e.to_string())?.is_none() {return Err("AI 管家工具未初始化".into());}
+        let _creation = self.manager_creation.lock().map_err(|e|e.to_string())?;
+        if let Some(session) = self.list()?.into_iter().find(|s| s.workspace_manager && s.workspace_id == workspace_id) {
+            return Ok(session);
+        }
+        self.create_with_role(uuid::Uuid::new_v4().to_string(), workspace_id, None, backend, "AI 管家".into(), cwd, true)
+    }
+    pub(crate) fn check_manager_run_id(&self, target: &str, id: &str) -> Result<()> {
+        let sessions = self.sessions.lock().map_err(|e|e.to_string())?;
+        if sessions.values().any(|s| s.id != target && s.runs.iter().any(|run| run.id == id)) {
+            return Err("执行标识已用于其他会话".into());
+        }
+        Ok(())
+    }
+    fn create_with_role(&self, id: String, workspace_id: String, node_id: Option<String>, backend: String, title: String, cwd: Option<String>, workspace_manager: bool) -> Result<AgentSession> {
         if !valid_id(&id) || !valid_id(&workspace_id) || node_id.as_ref().is_some_and(|id| !valid_id(id)) {return Err("会话归属标识无效".into());}
         if !["codex", "claude", "pi"].contains(&backend.as_str()) {return Err("不支持的执行器".into());}
         if let Ok(existing) = self.session(&id) {if existing.workspace_id == workspace_id && existing.backend == backend {return Ok(existing);} return Err("会话标识已被占用".into());}
         if providers::discover(&backend).is_none() {return Err("未找到所选执行器，请先安装或确认 WSL 中的命令可用。".into());}
         let cwd = self.workspace_cwd(&workspace_id, cwd)?;
-        let session = AgentSession {id: id.clone(), workspace_id, node_id, backend, title: if title.trim().is_empty() {"新的会话".into()} else {title.chars().take(100).collect()}, cwd, source_id: None, created_at: now(), revision: 1, messages: Vec::new(), runs: Vec::new(), requests: Vec::new(), error: None, effective_model: None, effective_effort: None, claude_permission_mode: None};
+        let session = AgentSession {id: id.clone(), workspace_id, node_id, backend, title: if title.trim().is_empty() {"新的会话".into()} else {title.chars().take(100).collect()}, cwd, source_id: None, created_at: now(), revision: 1, messages: Vec::new(), runs: Vec::new(), requests: Vec::new(), error: None, effective_model: None, effective_effort: None, claude_permission_mode: None, workspace_manager, worktree:None};
         {let mut sessions=self.sessions.lock().map_err(|e|e.to_string())?;if self.maintenance.load(Ordering::SeqCst){return Err("正在恢复会话，请稍后重试".into());}self.persist(&session)?;sessions.insert(id,session.clone());}(self.sink)(&session); Ok(session)
     }
     fn workspace_cwd(&self, workspace_id: &str, cwd: Option<String>) -> Result<String> {
@@ -392,6 +460,9 @@ impl AgentHost {
         let directory = if let Some(cwd) = cwd.filter(|s| !s.trim().is_empty()) {PathBuf::from(cwd)} else {let directory = self.root.join("workspaces").join(workspace_id); fs::create_dir_all(&directory).map_err(|e| e.to_string())?; directory};
         let directory = directory.canonicalize().map_err(|e| format!("工作目录不可用：{e}"))?;
         if !directory.is_dir() {return Err("请选择文件夹作为工作目录".into());}
+        if self.root.parent().and_then(|p|p.canonicalize().ok()).is_some_and(|root|directory.starts_with(root.join("worktrees"))) {
+            return Err("请为普通会话选择原项目目录。独立工作树仅供所属会话使用。".into());
+        }
         let value = directory.to_string_lossy();
         Ok(if let Some(unc) = value.strip_prefix(r"\\?\UNC\") {format!(r"\\{unc}")} else {value.strip_prefix(r"\\?\").unwrap_or(&value).to_string()})
     }
@@ -420,7 +491,7 @@ impl AgentHost {
         if self.maintenance.load(Ordering::SeqCst) {return Err("正在恢复会话，请稍后重试".into());}
         let provider = providers::discover(backend).ok_or("未找到本机或 WSL 执行器")?;
         let (command, _, token) = provider.command(cwd, None, &self.root.join("provider-sessions"), None, true, (None, None), ClaudePermissionMode::default())?;
-        let rpc = Rpc::start(command, backend.clone(), token, None)?;
+        let rpc = Rpc::start(command, backend.clone(), token, false, None)?;
         let deadline = Instant::now() + Duration::from_secs(15);
         match backend.as_str() {
             "codex" => {
@@ -439,7 +510,11 @@ impl AgentHost {
                 Ok(catalog)
             },
             "claude" => claude_options::read(&rpc, deadline),
-            "pi" => pi_options::read(&rpc, deadline, |models| provider.pi_model_scope(cwd, models)),
+            "pi" => {
+                let web_available = providers::discover_pi_web().is_some();
+                let deadline = Instant::now() + Duration::from_secs(15);
+                pi_options::read(&rpc, deadline, web_available, |models| provider.pi_model_scope(cwd, models))
+            },
             _ => Err("执行器类型无效".into()),
         }
     }
@@ -500,6 +575,9 @@ impl AgentHost {
         let session = self.session(id)?;
         let catalog = self.model_catalog(Self::model_catalog_key(&session), false)?;
         let mut catalog = Self::effective_model_options(catalog, &self.session(id)?);
+        if session.workspace_manager {
+            catalog.models.retain(|option| option.model != pi_options::WEB_MODEL);
+        }
         if !catalog.picker_scope.is_empty() {
             let scoped = catalog.picker_scope.iter()
                 .filter_map(|id| catalog.models.iter().find(|model| &model.model == id).cloned())
@@ -509,10 +587,26 @@ impl AgentHost {
         Ok(catalog)
     }
     fn connect(self: &Arc<Self>, id: &str, run_id: &str, selection: (Option<&str>, Option<&str>)) -> Result<(Arc<Rpc>, Option<String>)> {
-        if let Some(runtime) = self.runtimes.lock().map_err(|e| e.to_string())?.get(id).cloned() {return Ok((runtime, None));}
         let session = self.session(id)?;
-        let provider = providers::discover(&session.backend).ok_or("未找到执行器")?;
-        let tools=self.tools.lock().map_err(|e|e.to_string())?.clone().map(|tools|ToolConfig{command:tools.executable.to_string_lossy().into(),args:vec!["--northstar-mcp".into(),tools.root.to_string_lossy().into(),id.into()],definitions:tools.definitions});
+        let pi_web = session.backend == "pi" && selection.0.or(session.effective_model.as_deref()) == Some(pi_options::WEB_MODEL);
+        let existing = self.runtimes.lock().map_err(|e| e.to_string())?.get(id).cloned();
+        if let Some(runtime) = existing.as_ref().filter(|rpc| rpc.pi_web == pi_web) {return Ok((runtime.clone(), None));}
+        let provider = if pi_web {
+            providers::discover_pi_web().ok_or("未找到 WSL 中的 pi-web，请重新检测 Pi")?
+        } else {
+            providers::discover(&session.backend).ok_or("未找到执行器")?
+        };
+        if let Some(old) = existing.as_ref().and_then(|rpc| self.retire_runtime(id, Some(&rpc.reader))) {old.terminate();}
+        let mut tools = if pi_web {None} else {
+            self.tools.lock().map_err(|e| e.to_string())?.clone().map(|tools|ToolConfig{command:tools.executable.to_string_lossy().into(),args:vec!["--northstar-mcp".into(),tools.root.to_string_lossy().into(),id.into()],definitions:tools.definitions})
+        };
+        if session.workspace_manager {
+            let tools = tools.as_mut().ok_or("AI 管家工具未初始化")?;
+            let bridge = self.manager_bridge.lock().map_err(|e|e.to_string())?;
+            let access = bridge.as_ref().ok_or("AI 管家工具未初始化")?.access(id)?;
+            tools.args.extend([access.address.to_string(), access.token]);
+            tools.definitions = crate::workspace_tools::definitions_for_manager(true);
+        }
         // Serialize launching Claude with mode changes so a new process reads the latest selection.
         let is_claude = session.backend == "claude";
         let _permission_guard = is_claude
@@ -521,7 +615,7 @@ impl AgentHost {
             self.session(id)?.claude_permission_mode.unwrap_or_default()
         } else {ClaudePermissionMode::default()};
         let (command, planned, token) = provider.command(&session.cwd, session.source_id.as_deref(), &self.root.join("provider-sessions"), tools.as_ref(), false, selection, permission_mode)?;
-        let rpc = Rpc::start(command, session.backend.clone(), token, Some((Arc::downgrade(self), id.to_string(), run_id.to_owned())))?;
+        let rpc = Rpc::start(command, session.backend.clone(), token, pi_web, Some((Arc::downgrade(self), id.to_string(), run_id.to_owned())))?;
         let mut effective_model = None;
         let mut effective_effort = None;
         let source = match session.backend.as_str() {
@@ -538,8 +632,17 @@ impl AgentHost {
             },
             "claude" => planned.ok_or("缺少 Claude 会话标识")?,
             "pi" => {
-                let result = rpc.request("get_state", json!({}))?;
+                let result = if pi_web {
+                    let active = || self.sessions.lock().is_ok_and(|sessions| sessions.get(id).is_some_and(|session| {
+                        session.runs.last().is_some_and(|run| run.id == run_id && run.is_active() && !run.cancel_requested)
+                    }));
+                    rpc.request_while("get_state", json!({}), Duration::from_secs(70), Some(&active))
+                        .map_err(|error| if error == PI_WEB_BUSY {error} else {PI_WEB_CONNECTION_FAILED.into()})?
+                } else {rpc.request("get_state", json!({}))?};
                 (effective_model, effective_effort) = pi_options::effective(&result);
+                if pi_web && effective_model.as_deref() != Some(pi_options::WEB_MODEL) {
+                    return Err("pi-web 未启用网页 ChatGPT 模型".into());
+                }
                 result["sessionFile"].as_str().map(String::from).or(planned).ok_or("缺少 Pi 会话文件")?
             },
             _ => return Err("执行器类型无效".into()),
@@ -681,9 +784,14 @@ impl AgentHost {
     }
     pub fn send_with_options(self: &Arc<Self>, id: &str, run_id: String, text: String, model: Option<String>, effort: Option<String>, files: Vec<ChatFile>) -> Result<AgentSession> {
         if (text.trim().is_empty() && files.is_empty()) || text.len() > 100_000 || !valid_id(&run_id) {return Err("消息内容或执行标识无效".into());}
+        let _tree_guard = self.worktree_gate.read().map_err(|e|e.to_string())?;
         let session = self.session(id)?;
+        if session.worktree.is_some() { self.validate_tree(&session)?; }
         if session.runs.iter().any(|r| ["running", "needs_input"].contains(&r.state.as_str())) {return Err("此会话仍有执行未结束".into());}
         if session.runs.iter().any(|r| r.id == run_id) {return Ok(session);}
+        if session.backend == "pi" && session.workspace_manager && model.as_deref() == Some(pi_options::WEB_MODEL) {
+            return Err("网页 ChatGPT 仅支持普通 Pi 会话，AI 管家需要工作区工具".into());
+        }
         if model.is_some() || effort.is_some() {
             if [model.as_deref(), effort.as_deref()].into_iter().flatten().any(|value| {
                 value.is_empty() || value.len() > 200 || value.starts_with('-') || value.trim() != value || value.chars().any(char::is_control)
@@ -851,7 +959,13 @@ impl AgentHost {
         }); Ok(snapshot)
     }
     pub fn stop(&self, id: &str) -> Result<AgentSession> {
+        self.stop_run(id, None)
+    }
+    pub(crate) fn stop_run(&self, id: &str, expected: Option<&str>) -> Result<AgentSession> {
         let session = self.session(id)?;
+        if expected.is_some_and(|id| !session.runs.last().is_some_and(|run| run.id == id)) {
+            return Err("会话已切换执行，请重新读取状态".into());
+        }
         let Some(run) = session.runs.last().filter(|run| ["running", "needs_input"].contains(&run.state.as_str()) && !run.cancel_requested) else {return Ok(session);};
         let run_id = &run.id;
         let mut claimed = false;
@@ -946,6 +1060,7 @@ impl AgentHost {
                 }
             }
         }
+        self.materials.clear();
         if let Ok(mut runtimes) = self.runtimes.lock() {
             for rpc in runtimes.values() {rpc.reader.retired.store(true, Ordering::SeqCst);}
             runtimes.clear();
@@ -953,6 +1068,7 @@ impl AgentHost {
     }
     pub fn checkpoint_all(&self)->Result<()> {let ids=self.list()?.into_iter().map(|s|s.id).collect::<Vec<_>>();for id in ids {self.update(&id,|_|{})?;}Ok(())}
     pub fn prepare_restore(&self)->Result<()> {
+        let _trees=self.worktree_gate.write().map_err(|e|e.to_string())?;
         self.maintenance.store(true,Ordering::SeqCst);let active=self.sessions.lock().map_err(|e|e.to_string())?.values().any(|s|s.runs.iter().any(|r|["running","needs_input"].contains(&r.state.as_str())));
         if active {self.maintenance.store(false,Ordering::SeqCst);return Err("请先等待正在执行的会话结束，或停止它们，再恢复备份。".into());}
         self.shutdown();
@@ -1086,7 +1202,7 @@ fn mark_failure(session: &mut AgentSession, error: String) {
     session.error = run.error.clone();
     session.requests.clear();
 }
-fn read_protocol(stdout: std::process::ChildStdout, pending: Arc<Mutex<HashMap<u64, mpsc::Sender<Value>>>>, events: Option<(Weak<AgentHost>, String, String)>, backend: String, reader: Arc<ReaderOwner>) {
+fn read_protocol(stdout: std::process::ChildStdout, pending: Arc<Mutex<HashMap<u64, mpsc::Sender<Value>>>>, events: Option<(Weak<AgentHost>, String, String)>, backend: String, web_diagnostics: Option<mpsc::Receiver<bool>>, reader: Arc<ReaderOwner>) {
     for line in BufReader::new(stdout).lines() {
         let Ok(line) = line else {break;}; let Ok(value) = serde_json::from_str::<Value>(&line) else {continue;};
         if let Some((key, reply)) = providers::reply(&backend, &value) {if let Some(sender) = pending.lock().unwrap().remove(&key) {let _ = sender.send(reply);}}
@@ -1095,7 +1211,12 @@ fn read_protocol(stdout: std::process::ChildStdout, pending: Arc<Mutex<HashMap<u
             host.event(id, &value, Some(&reader));
         }
     }
-    pending.lock().unwrap().clear();
+    let startup_error = web_diagnostics.filter(|_| !reader.attached.load(Ordering::SeqCst)).map(|diagnostics| {
+        if diagnostics.recv_timeout(Duration::from_millis(300)) == Ok(true) {PI_WEB_BUSY} else {PI_WEB_CONNECTION_FAILED}
+    });
+    for (_, sender) in pending.lock().unwrap().drain() {
+        if let Some(error) = startup_error {let _ = sender.send(json!({"error":{"message":error}}));}
+    }
     if let Some(input) = reader.claude_pending.lock().unwrap().take() {
         let _=input.reply.send(Err("Claude 已断开，未确认这条插话".into()));
     }
@@ -1108,7 +1229,8 @@ fn read_protocol(stdout: std::process::ChildStdout, pending: Arc<Mutex<HashMap<u
                 if !reader.applies_to(s) {return;}
                 discarded = host.retire_runtime(&id, Some(&reader));
                 reader.retired.store(true, Ordering::SeqCst);
-                mark_failure(s, "执行器连接已关闭，可继续此会话。".into());
+                let error = startup_error.unwrap_or("执行器连接已关闭，可继续此会话。");
+                mark_failure(s, error.into());
             });
             drop(discarded);
         }
@@ -1172,14 +1294,28 @@ pub fn codex_executable() -> Option<PathBuf> {
     if let Some(path) = std::env::var_os("NORTHSTAR_CODEX").map(PathBuf::from).filter(|p| p.is_file()) {return Some(path);}
     for dir in std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()) {let path = dir.join(if cfg!(windows) {"codex.exe"} else {"codex"}); if path.is_file() {return Some(path);}}
     #[cfg(windows)]
-    if let Some(path) = std::env::var_os("LOCALAPPDATA")
-        .and_then(|root| codex_desktop_executable(Path::new(&root)))
-    {
-        return Some(path);
+    if let Some(root) = std::env::var_os("LOCALAPPDATA") {
+        let root = Path::new(&root);
+        if let Some(path) = codex_desktop_executable(root) {
+            return Some(path);
+        }
+        let installer = root.join("Programs/OpenAI/Codex/bin/codex.exe");
+        if installer.is_file() {
+            return Some(installer);
+        }
     }
     #[cfg(windows)] if let Some(appdata) = std::env::var_os("APPDATA") {
         let base = Path::new(&appdata).join("npm/node_modules/@openai/codex/node_modules/@openai");
         for package in ["codex-win32-x64", "codex-win32-arm64"] {for arch in ["x86_64-pc-windows-msvc", "aarch64-pc-windows-msvc"] {let file = base.join(package).join("vendor").join(arch).join("bin/codex.exe"); if file.is_file() {return Some(file);}}}
+    }
+    #[cfg(windows)]
+    for directory in std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()) {
+        for name in ["codex.cmd", "codex.bat"] {
+            let launcher = directory.join(name);
+            if launcher.is_file() {
+                return Some(launcher);
+            }
+        }
     }
     None
 }
@@ -1261,7 +1397,93 @@ mod tests {
         run.source_turn_id = Some("turn".into());
         AgentSession {id:"s".into(),workspace_id:"w".into(),node_id:None,backend:"codex".into(),title:"test".into(),
             cwd:String::new(),source_id:Some("thread".into()),created_at:0,revision:1,messages:vec![],requests:vec![],
-            error:None,effective_model:None,effective_effort:None,claude_permission_mode:None,runs:vec![run]}
+            error:None,effective_model:None,effective_effort:None,claude_permission_mode:None,workspace_manager:false,worktree:None,runs:vec![run]}
+    }
+    #[test]
+    fn successful_native_turns_attach_new_files_to_their_node_or_workspace_root() {
+        let root = std::env::temp_dir().join(format!("northstar-auto-materials-{}", uuid::Uuid::new_v4()));
+        let store = Arc::new(crate::store::Store::open(root.clone()).unwrap());
+        crate::workspace_state::save(&store, &json!({
+            "version":2,"activeId":"w","spaces":[{"id":"w","name":"Work","nodes":[
+                {"id":"root","parentId":null},{"id":"branch","parentId":"root"}],"dock":{}}],
+            "sessions":[{"id":"pi","workspaceId":"w","linkedNodeIds":["branch"]}],"runs":[],"artifacts":[],"notices":[]
+        })).unwrap();
+        let host = AgentHost::open(root.join("agents"), Arc::new(|_| {})).unwrap();
+        host.configure_materials(store.clone());
+        let directory = root.join("agents/workspaces/w");
+        std::fs::create_dir_all(&directory).unwrap();
+        std::fs::write(directory.join("existing.txt"), "Existing file").unwrap();
+        // Seed idle sessions locally. The test replays provider events without launching a CLI.
+        let seed = |id: &str, backend: &str, binding: Option<&str>| {
+            let session = AgentSession {
+                id: id.into(), backend: backend.into(), node_id: binding.map(str::to_owned),
+                cwd: host.workspace_cwd("w", None).unwrap(), source_id: None, runs: Vec::new(),
+                ..record()
+            };
+            host.persist(&session).unwrap();
+            assert!(host.sessions.lock().unwrap().insert(id.into(), session).is_none());
+        };
+        for (backend, binding, output, terminal) in [
+            ("claude", None, "report.html", json!({"type":"result","subtype":"success","result":"完成"})),
+            ("codex", Some("branch"), "code.ts", json!({"method":"turn/completed","params":{"turn":{"status":"completed"}}})),
+            ("pi", None, "notes.md", json!({"type":"agent_settled","aborted":false})),
+        ] {
+            seed(backend, backend, binding);
+            host.update(backend, |s| s.runs.push(Run::start("run".into(), 1, None))).unwrap();
+            std::fs::write(directory.join(output), "Created by a fixture").unwrap();
+            std::fs::write(directory.join(format!("{backend}.tmp")), "Temporary").unwrap();
+            host.event(backend, &terminal, None);
+            host.event(backend, &terminal, None);
+        }
+        let cancelled = "cancelled";
+        seed(cancelled, "pi", None);
+        host.update(cancelled, |s| s.runs.push(Run::start("run".into(), 1, None))).unwrap();
+        std::fs::write(directory.join("unfinished.html"), "Incomplete").unwrap();
+        host.event(cancelled, &json!({"type":"agent_settled","aborted":true}), None);
+
+        let snapshot = crate::workspace_state::load(&store).unwrap().unwrap();
+        let nodes = snapshot["spaces"][0]["nodes"].as_array().unwrap();
+        assert_eq!(nodes.len(), 2);
+        let titles = |node: &Value| node["materials"].as_array().unwrap().iter()
+            .map(|item| item["title"].as_str().unwrap().to_owned()).collect::<Vec<_>>();
+        assert_eq!(titles(&nodes[0]), ["report.html"]);
+        assert_eq!(titles(&nodes[1]), ["code.ts", "notes.md"]);
+        assert_eq!(nodes[0]["updates"][0]["sessionId"], "claude");
+    }
+
+    #[test]
+    fn automatic_materials_attribute_parallel_outputs_using_their_own_run() {
+        let root = std::env::temp_dir().join(format!("northstar-parallel-materials-{}", uuid::Uuid::new_v4()));
+        let store = Arc::new(crate::store::Store::open(root.clone()).unwrap());
+        crate::workspace_state::save(&store, &json!({
+            "version":2,"activeId":"w","spaces":[{"id":"w","name":"Work","nodes":[
+                {"id":"root","parentId":null},{"id":"left","parentId":"root"},{"id":"right","parentId":"root"}],
+                "dock":{}}],"sessions":[],"runs":[],"artifacts":[],"notices":[]
+        })).unwrap();
+        let host = AgentHost::open(root.join("agents"), Arc::new(|_| {})).unwrap();
+        host.configure_materials(store.clone());
+        for id in ["left", "right"] {
+            host.create(id.into(), "w".into(), Some(id.into()), "codex".into(), id.into(), None).unwrap();
+            host.update(id, |s| s.runs.push(Run::start("run".into(), 1, None))).unwrap();
+        }
+        let directory = root.join("agents/workspaces/w");
+        for file in ["left.html", "right.ts", "unattributed.txt"] {
+            std::fs::write(directory.join(file), "Fixture").unwrap();
+        }
+        host.event("left", &json!({"method":"item/completed","params":{
+            "item":{"type":"fileChange","id":"write","status":"completed","changes":[{"path":"left.html"}]}
+        }}), None);
+        host.event("right", &json!({"method":"item/completed","params":{
+            "item":{"type":"agentMessage","id":"reply","text":"产物：`right.ts`"}
+        }}), None);
+        let finished = json!({"method":"turn/completed","params":{"turn":{"status":"completed"}}});
+        host.event("right", &finished, None);
+        host.event("left", &finished, None);
+        let shell = crate::workspace_state::load(&store).unwrap().unwrap();
+        assert_eq!(shell["spaces"][0]["nodes"][1]["materials"].as_array().unwrap().len(), 1);
+        assert_eq!(shell["spaces"][0]["nodes"][1]["materials"][0]["title"], "left.html");
+        assert_eq!(shell["spaces"][0]["nodes"][2]["materials"].as_array().unwrap().len(), 1);
+        assert_eq!(shell["spaces"][0]["nodes"][2]["materials"][0]["title"], "right.ts");
     }
     #[test]
     fn claude_permission_mode_is_saved_per_session() {
@@ -1383,6 +1605,56 @@ mod tests {
         record_steer(&mut session,"run","next-turn",Some("assistant"),message("steer-2","user"));
         assert_eq!(session.messages.iter().map(|item|item.id.as_str()).collect::<Vec<_>>(),["run-user","assistant","steer-1","next-user"]);
         assert_eq!(session.runs.len(),2);
+    }
+
+    #[test]
+    fn workspace_manager_controls_only_its_workspace_and_the_requested_run() {
+        let root = std::env::temp_dir().join(format!("draftway-manager-test-{}", uuid::Uuid::new_v4()));
+        let store = Arc::new(crate::store::Store::open(root.clone()).unwrap());
+        crate::workspace_state::save(&store, &json!({"version":2,"activeId":"w","spaces":[
+            {"id":"w","name":"Work","nodes":[{"id":"task"}],"dock":{}},
+            {"id":"other","name":"Other","nodes":[{"id":"foreign"}],"dock":{}}
+        ],"sessions":[{"id":"queued","queuedMessages":[{}]}],"runs":[],"artifacts":[],"notices":[]})).unwrap();
+        let host = AgentHost::open(root.join("agents"), Arc::new(|_| {})).unwrap();
+        let mut manager = record();
+        manager.id = "manager".into();
+        manager.workspace_manager = true;
+        let mut worker = record();
+        worker.id = "worker-manager-assignment".into();
+        worker.node_id = Some("task".into());
+        worker.runs[0].id = "worker-manager-assignment-start".into();
+        worker.messages.push(Message {id:"worker-manager-assignment-start-user".into(),role:"user".into(),
+            text:"Review changes".into(),at:1,files:vec![]});
+        let mut queued = record();
+        queued.id = "queued".into();
+        queued.runs.clear();
+        let mut foreign = record();
+        foreign.id = "foreign".into();
+        foreign.workspace_id = "other".into();
+        for session in [manager,worker,queued,foreign] {
+            host.sessions.lock().unwrap().insert(session.id.clone(),session);
+        }
+        let bridge = crate::workspace_manager::Bridge::start(store, Arc::downgrade(&host)).unwrap();
+        let access = bridge.access("manager").unwrap();
+        let ordinary = bridge.access("worker-manager-assignment").unwrap();
+        host.configure_manager(bridge).unwrap();
+        assert_eq!(host.open_manager("w".into(),"pi".into(),None).unwrap().id,"manager");
+        assert!(access.call("foreign","northstar_session_list",&json!({})).is_err());
+        assert!(ordinary.call("worker-manager-assignment","northstar_session_list",&json!({})).is_err());
+        assert!(access.call("manager","northstar_session_read",&json!({"sessionId":"foreign"})).is_err());
+        let roster = access.call("manager","northstar_session_list",&json!({})).unwrap();
+        assert_eq!(roster["sessions"].as_array().unwrap().len(),3);
+        let delegated = json!({"nodeId":"task","title":"test","operationId":"assignment","message":"Review changes"});
+        let accepted = access.call("manager","northstar_session_delegate",&delegated).unwrap();
+        assert_eq!(accepted["acceptedRunId"],"worker-manager-assignment-start");
+        assert_eq!(host.session("worker-manager-assignment").unwrap().runs.len(),1);
+        let pending = access.call("manager","northstar_session_send",&json!({"sessionId":"queued","operationId":"q","message":"Another task"}));
+        assert!(pending.unwrap_err().contains("排队消息"));
+        let stop = |run_id| access.call("manager","northstar_session_stop",&json!({"sessionId":"worker-manager-assignment","runId":run_id}));
+        assert!(stop("old-run").is_err());
+        assert_eq!(stop("worker-manager-assignment-start").unwrap()["state"],"cancelled");
+        host.update("manager", |session| session.runs[0].state = "succeeded".into()).unwrap();
+        assert!(access.call("manager","northstar_session_list",&json!({})).is_err());
     }
     #[test]
     fn streams_without_duplicate_final_messages_and_never_maps_failure_to_success() {
@@ -1632,7 +1904,7 @@ mod tests {
         let mut command = std::process::Command::new(std::env::current_exe().unwrap()); command.arg("--help").stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
         #[cfg(windows)] {use std::os::windows::process::CommandExt; command.creation_flags(0x08000000);}
         let mut child = command.spawn().unwrap(); let writer = child.stdin.take().unwrap(); child.wait().unwrap();
-        host.runtimes.lock().unwrap().insert("s".into(), Arc::new(Rpc {writer: Mutex::new(writer), child: Mutex::new(child), pending: Arc::new(Mutex::new(HashMap::new())), serial: AtomicU64::new(1), backend: "codex".into(), ownership: process::Ownership::empty(), reader: Arc::new(ReaderOwner::default()), steering: Mutex::new(()), pi_steer_dispatched: AtomicBool::new(false)}));
+        host.runtimes.lock().unwrap().insert("s".into(), Arc::new(Rpc {writer: Mutex::new(writer), child: Mutex::new(child), pending: Arc::new(Mutex::new(HashMap::new())), serial: AtomicU64::new(1), backend: "codex".into(), pi_web: false, ownership: process::Ownership::empty(), reader: Arc::new(ReaderOwner::default()), steering: Mutex::new(()), pi_steer_dispatched: AtomicBool::new(false)}));
         assert_eq!(host.stop("s").unwrap().runs[0].state, "cancelled"); assert!(host.runtimes.lock().unwrap().is_empty()); assert_eq!(host.stop("s").unwrap().runs[0].state, "cancelled");
     }
 }

@@ -55,6 +55,10 @@
 .message[data-search-current] {
   box-shadow: -2px 0 var(--app-warning, #775114);
 }
+.message[data-jump]:not([data-search-current]) {
+  box-shadow: -2px 0 var(--app-accent);
+  background: color-mix(in srgb, var(--app-accent) 6%, transparent);
+}
 
 ::highlight(draftway-search-current) {
   background-color: var(--app-warning, #775114);
@@ -87,3 +91,147 @@
 
 .message-files svg { flex: none; }
 .message-file-name { overflow-wrap: anywhere; }
+
+.session-view .session-context-tools { display: contents; }
+.session-context-tools .icon-button[aria-expanded=true],
+.message-meta .message-action:is(:hover, :focus-visible) {
+  color: var(--app-text);
+  background: var(--app-hover);
+}
+.message-meta .message-action {
+  display: grid;
+  place-items: center;
+  width: 23px;
+  height: 23px;
+  padding: 0;
+  color: var(--app-muted);
+  border-radius: 5px;
+}
+.message-meta .message-keep {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  width: auto;
+  min-width: 23px;
+  padding: 0 5px;
+  font-size: 11px;
+  white-space: nowrap;
+}
+.message-meta .message-keep[data-kept] { color: var(--app-accent); }
+.message-meta .message-keep:disabled,
+.transcript-host .transcript-quote button:disabled { opacity: .5; cursor: default; }
+.transcript-host > .transcript-quote {
+  width: max-content;
+  max-width: calc(100% - 12px);
+  padding: 3px;
+  gap: 1px;
+  background: var(--app-panel);
+  user-select: none;
+}
+.transcript-host > .transcript-quote button {
+  display: inline-flex;
+  justify-content: center;
+  align-items: center;
+  padding: 0 7px;
+  min-width: 24px;
+  height: 26px;
+  gap: 5px;
+  color: var(--app-text);
+  background: transparent;
+  border-radius: 4px;
+  font-size: 12px;
+  white-space: nowrap;
+  opacity: 1;
+}
+.transcript-host > .transcript-quote button:is(:hover,:focus-visible):not(:disabled) { background: var(--app-hover); }
+.transcript-host > .transcript-quote .message-copy { gap: 0; }
+.transcript-host > .transcript-quote .message-copy span { display: none; }
+@container (max-width: 380px) {
+  .message-meta .message-keep { padding: 0; }
+  .message-meta .message-keep span { display: none; }
+}
+@container (max-width: 245px) {
+  .transcript-host > .transcript-quote button span { display: none; }
+  .transcript-host > .transcript-quote button { padding: 0 5px; }
+}
+.session-view .message-meta {
+  flex-wrap: wrap;
+  max-width: 100%;
+  font-variant-numeric: tabular-nums;
+}
+.turn-directory {
+  position: absolute;
+  z-index: 6;
+  top: 5px;
+  right: var(--chat-gutter, 10px);
+  display: flex;
+  flex-direction: column;
+  width: min(365px, calc(100% - 28px));
+  max-height: min(420px, calc(100% - 10px));
+  border-radius: 10px;
+  border: 1px solid var(--app-divider);
+  background: var(--app-panel);
+  color: var(--app-text);
+  box-shadow: 0 6px 24px var(--app-shadow);
+  font-size: 12px;
+}
+.turn-directory > header {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 7px 6px 12px;
+  border-bottom: 1px solid var(--app-line);
+  color: var(--app-muted);
+}
+.session-view .turn-directory input:focus-visible,
+.turn-directory input {
+  min-width: 0;
+  flex: 1;
+  background: none;
+  color: var(--app-text);
+  padding: 2px 0;
+  border: 0;
+  outline: 0;
+  font: inherit;
+}
+.turn-directory > header:focus-within { border-color: var(--app-accent); }
+.turn-directory > div {
+  max-height: calc(11 * 32px + 10px);
+  overflow: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  padding: 5px;
+}
+.turn-directory-rows { position: relative; }
+.turn-directory-rows > button {
+  position: absolute;
+  top: 0;
+  left: 0;
+  height: 32px;
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 7px 9px;
+  border-radius: 6px;
+  text-align: left;
+  color: var(--app-text);
+}
+.turn-directory-rows > button[data-selected] { background: var(--app-accent-soft); }
+.turn-directory-rows > button:is(:hover, :focus-visible) { background: var(--app-hover); }
+.turn-directory-rows > button[aria-current] small { font-weight: 650; color: var(--app-accent); }
+.turn-directory-rows > button[aria-current] { box-shadow: inset 2px 0 var(--app-accent); }
+.turn-directory :is(time, small) {
+  flex: none;
+  color: var(--app-muted);
+  font-variant-numeric: tabular-nums;
+  font-size: 11px;
+}
+.turn-directory button > span {
+  flex: 1;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.turn-directory p { padding: 8px; text-align: center; color: var(--app-muted); }

@@ -1,13 +1,32 @@
-import {useCallback, useEffect, useMemo, useReducer, useRef, useState, type ReactNode} from 'react';
-import {invoke} from '@tauri-apps/api/core';
-import {ArrowDown, ArrowUp, BookOpen, Bell, ChevronDown, ChevronRight, CircleAlert, FolderInput, FolderOpen, FolderPlus, Globe, LayoutGrid, MessageSquare, Pencil, Plus, Search, Settings2, Terminal, Trash2, Puzzle, X} from 'lucide-react';
+import {useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState, type ReactNode} from 'react';
+import {invoke, isTauri} from '@tauri-apps/api/core';
+import {WorktreeReview} from './WorktreeReview';
+import {AgentHub} from './AgentHub';
+import {batchDraft, canSummarizeBatch, hubSessions, type HubBatch} from './agent-hub';
+import {clearParallelDrafts} from './parallel-draft';
+import {assignTasks,openBeside,taskTitle} from './session-work';
+import {mergeNativeSession} from './agent-state';
+import {prepareTrees} from './worktrees';
+import {ParallelTasks} from './ParallelTasks';
+import {nodeActivity} from './node-activity';
+import {retainReply,retainedReply} from './retained-reply';
+import {commonOrigin,replyParent,replyTitle,revealNode} from './map-flow';
+import {NodeLineage,KeepNotice} from './MapLinks';
+import {NodeReferences} from './NodeReferences';
+import {NodeDecisions} from './NodeDecisions';
+import {recordDecision} from './decisions';
+import {addReference,removeReference,createReferenceDraft} from './references';
+import {ContinueWork} from './ContinueWork';
+import type {Destination} from './continuity';
+import type {Branch} from './SessionReview';
+import {ArrowDown, ArrowUp, Activity, History, Layers, PanelLeft, CirclePause, LoaderCircle, BookOpen, Bell, Bot, ChevronDown, ChevronRight, CircleAlert, FolderInput, FolderOpen, FolderPlus, Globe, LayoutGrid, MessageSquare, Pencil, Plus, Search, Settings2, Terminal, Trash2, Puzzle, X} from 'lucide-react';
 import {AppearancePicker} from '../AppearancePicker';
 import {useAppearance} from '../appearance';
-import {addSubtask, closeSessionTab, createMapNode, createSession, createWorkspace, initialWorkbench, mapGraph, openMapTab, openSession, selectWorkspaceTab, parseWorkbench, previousShellStorageKey, reviewUrl, editNodeBody, renameMapNode, sessionNodeIds, shellStorageKey, updateMapGraph, updateWorkspace, type AgentSession, type GraphState, type Notice, type Workspace, type WorkbenchState} from './core';
+import {addSubtask, closeSessionTab, createMapNode, createSession, createWorkspace, initialWorkbench, mapGraph, openMapTab, openSession, selectWorkspaceTab, parseWorkbench, previousShellStorageKey, reviewUrl, editNodeBody, renameMapNode, sessionNodeIds, shellStorageKey, updateMapGraph, updateWorkspace, type AgentSession, type GraphState, type Message, type Notice, type Workspace, type WorkbenchState} from './core';
 import {reconcileSessions} from './adapters';
 import {GraphView, NodeGlyph, NodeInspector, NodeOverview, TasksView} from './Graph';
 import {mapEditorReducer,initialMapEditor} from './map-editor';
-import {clipboardNodes,copyMapBranch,createMapSibling,deleteMapBranch,moveMapBranch,pasteMapBranch,type NodeClipboard} from './node-operations';
+import {clipboardNodes,copyMapBranch,createMapSibling,deleteMapBranch,moveMapBranch,pasteMapBranch,setNodeCompletion,type NodeClipboard} from './node-operations';
 import {agentNames, integrations} from './integrations';
 import {hasLegacyNodePrimitives, nodeMigrationBackupKey, parseState, storageKey, type MindNode} from './model';
 import {SessionRow, SessionView, type ChangeState} from './Sessions';
@@ -32,6 +51,10 @@ const personalKnowledgeTab:Extract<DockTab,{kind:'business'}>={id:'knowledge',ki
 import {businessComponents,isBusinessPage,type BusinessPage} from '../business-components';
 import {fromTemplate,layoutTemplate} from './composition';
 import {CompositionSettings} from './CompositionSettings';
+import {CircleDot, GitPullRequest} from 'lucide-react';
+import {MonitorCard,MonitorDialog,useMonitor} from '../plugins/pr-monitor/Monitor';
+import {needsAction,ciLabel,progress,type Pull} from '../plugins/pr-monitor/model';
+import {IssueBoardCard, IssueBoardDialog} from '../plugins/issue-board/IssueBoard';
 import {PluginManagerDialog} from '../plugins/PluginManager';
 import {boundedText} from './text';
 import {Dialog, Empty, Star} from './ui';
@@ -52,6 +75,8 @@ type WorkbenchMenu = {x: number; y: number; keyboard?: boolean} & (
   {kind: 'workspace' | 'session' | 'group'; id: string; name: string}
 );
 
+const issueBoardPreference = 'draftway.issue-board.enabled';
+
 function freshWorkbench(){const space=createWorkspace('我的工作区','blank');return initialWorkbench({version:2,activeId:space.id,spaces:[space]});}
 function loadWorkbench() {
   try {
@@ -70,7 +95,51 @@ export default function Workbench() {
   const nodeClipboard=useRef<NodeClipboard|null>(null);
   const current = useRef(state); current.current = state;
   const recentSwitch = useRef<{workspaceId: string; ids: string[]; index: number} | null>(null);
-  const [dialog, setDialog] = useState<'workspace' | 'settings' | 'plugins' | 'search' | 'link' | 'customize' | 'localServices' | null>(null);
+  const [dialog, setDialog] = useState<'workspace' | 'settings' | 'plugins' | 'pulls' | 'issues' | 'search' | 'link' | 'customize' | 'localServices' | 'manager' | 'agents' | 'continue' | 'parallel' | 'nodeParallel' | 'batch' | 'tree' | null>(null);
+  const [issueBoardEnabled, setIssueBoardEnabled] = useState(() => {
+    try { return localStorage.getItem(issueBoardPreference) !== '0'; }
+    catch { return true; }
+  });
+  const [parallelSource,setParallelSource]=useState<{workspaceId:string;nodeId:string}>();
+  const [lastKeep,setLastKeep]=useState<{workspaceId:string;sessionId:string;id:string}>();
+  useEffect(()=>{
+    if(!lastKeep)return;
+    const timer=window.setTimeout(()=>setLastKeep(undefined),5000);
+    return ()=>window.clearTimeout(timer);
+  },[lastKeep]);
+  const [batchId,setBatchId]=useState<string>();
+  const [treeId,setTreeId]=useState<string>();
+  const inspected=treeId ? state.sessions.find(item=>item.id===treeId) : undefined;
+  function openBatch(batch:string) {
+    setInbox(false);
+    setBatchId(batch);
+    setDialog('batch');
+  }
+  function inspectTree(id:string, fromHub=false) {
+    const session=state.sessions.find(item=>item.id===id);
+    if (!session?.worktree || session.worktree.removed) return;
+    setBatchId(fromHub ? session.worktree.batch : undefined);
+    setTreeId(id);
+    setDialog('tree');
+  }
+  function closeTree() {
+    setTreeId(undefined);
+    setDialog(batchId?'batch':null);
+  }
+  const [compact,setCompact]=useState(()=>{try{return localStorage.getItem('draftway-focus')==='1';}catch{return false;}});
+  const [jump,setJump]=useState<{sessionId:string;id:string;token:number}>();
+  useEffect(()=>{
+    if(!jump)return;
+    const timer=setTimeout(()=>setJump(undefined),1500);
+    return ()=>clearTimeout(timer);
+  },[jump]);
+  useEffect(()=>{try{localStorage.setItem('draftway-focus',compact?'1':'0');}catch{/* per-window */}},[compact]);
+  const overview=useMemo(()=>hubSessions({sessions:state.sessions,spaces:state.spaces,runs:state.runs}),[state.sessions,state.spaces,state.runs]);
+  const awaiting=overview.filter(item=>item.status==='input').length;
+  const runningCount=overview.filter(item=>item.status==='running').length;
+  const [openingManager,setOpeningManager]=useState(false);
+  const [managerBackend,setManagerBackend]=useState('');
+  const [managerError,setManagerError]=useState('');
   const [newNodeId, setNewNodeId] = useState<string | null>(null);
   const [inbox, setInbox] = useState(false);
   const [managementMenu, setManagementMenu] = useState<WorkbenchMenu | null>(null);
@@ -83,16 +152,34 @@ export default function Workbench() {
   const [knowledgeOpen,setKnowledgeOpen]=useState(false);
   const [knowledgeVisited,setKnowledgeVisited]=useState(false);
   const space = state.spaces.find(s => s.id === state.activeId)!;
+  const kept=lastKeep?.workspaceId===space.id?space.nodes.find(item=>item.id===lastKeep.id):undefined;
+  const parallelNode=dialog==='nodeParallel' && parallelSource?.workspaceId===space.id
+    ? space.nodes.find(item=>item.id===parallelSource.nodeId) : undefined;
   const workspaceGroups = state.workspaceGroups ?? [];
   const movingWorkspace = state.spaces.find(item => item.id === movingWorkspaceId);
   const editingGroup = workspaceGroups.find(item => item.id === groupEditor?.id);
   const focusedTabId = focusedGroup(space.dock).activeId;
+  const orderedSessions=overview.filter(item=>item.session.workspaceId===space.id).sort((a,b)=>b.recent-a.recent);
+  const recentSessions=orderedSessions.slice(0,10);
+  const currentRow=orderedSessions.findIndex(item=>item.session.id===focusedTabId);
+  if(currentRow>=10)recentSessions[9]=orderedSessions[currentRow];
   const selected = space.nodes.find(n => n.id === mapGraph(space, focusedTabId).selectedId);
   const sessions = state.sessions.filter(s => s.workspaceId === space.id);
+  const manager = sessions.find(s => s.workspaceManager);
   const unread = state.notices.filter(n => !n.read).length;
   const change: ChangeState = useCallback(update => dispatch({type:'change',update}), []);
   const edit=(workspaceId:string,update:(value:WorkbenchState)=>WorkbenchState,key?:string)=>dispatch({type:'edit',workspaceId,update,key,at:Date.now()});
   const persistence = useWorkbenchPersistence(state, change, loaded.error);
+  const workspaceList = useRef<HTMLElement>(null);
+  const activeGroup = workspaceGroupOf(state, space.id);
+  useLayoutEffect(() => {
+    // Only follow navigation. Background updates must not undo a user's scroll.
+    if (compact || knowledgeOpen || !persistence.ready) return;
+    const row = workspaceList.current?.querySelector(
+      activeGroup?.collapsed ? '.workspace-group-header.active' : '[data-workspace-id][aria-current="page"]'
+    );
+    row?.scrollIntoView({block: 'nearest', inline: 'nearest'});
+  }, [space.id, activeGroup?.id, activeGroup?.collapsed, compact, knowledgeOpen, persistence.ready]);
   const workspaceDrag = useWorkspaceDrag(persistence.readOnly, (id, target) =>
     change(s => moveWorkspaceToGroup(s, id, target.groupId, target.neighbor)));
   const knowledge=useKnowledgeCollection(state,persistence.ready&&!persistence.readOnly&&persistence.saved);
@@ -123,6 +210,22 @@ export default function Workbench() {
       return () => scope.abort();
     }
   }, [canPrefetchModels, prefetchModels, localBackends, space.id, space.cwd, focusedSessionBackend, focusedSessionCwd]);
+  const monitor=useMonitor();
+  const [selectedPull,setSelectedPull]=useState<string>();
+  const actionable=useMemo(()=>monitor.pulls.filter(needsAction).length,[monitor.pulls]);
+  function openPull(url?:string){
+    setSelectedPull(url);setInbox(false);setDialog(monitor.data.enabled?'pulls':'plugins');
+  }
+  function openIssueBoard() {
+    setInbox(false);
+    setDialog('issues');
+  }
+  function toggleIssueBoard() {
+    const enabled = !issueBoardEnabled;
+    setIssueBoardEnabled(enabled);
+    try { localStorage.setItem(issueBoardPreference, enabled ? '1' : '0'); }
+    catch { /* Keep the in-memory preference when local storage is unavailable. */ }
+  }
   const background = useNativeBackground(state, change, persistence.ready, openNotice);
   const mapError = useMapOperations(state, change, persistence.ready);
   const updateSpace = (update: (space: Workspace) => Workspace) => change(s => updateWorkspace(s, space.id, update));
@@ -134,6 +237,7 @@ export default function Workbench() {
     if (agents) await agents.remove(ids, target.kind === 'workspace' ? target.id : undefined);
     change(s => target.kind === 'workspace' ? deleteWorkspace(s, target.id) : deleteSessions(s, ids));
     clearSessionLocalState(ids);
+    if (target.kind === 'workspace') clearParallelDrafts(target.id);
     setDialog(null); setNewNodeId(null); setInbox(false);
   }
   function requestSessionDeletion(session: AgentSession) {
@@ -167,10 +271,23 @@ export default function Workbench() {
     change(s => expandWorkspaceGroup(s, workspace.id));
     setRenamingWorkspace(workspace);
   }
-  function openAgent(id: string) {
+  function openAgent(id: string,messageId?:string) {
+    setJump(messageId?{sessionId:id,id:messageId,token:performance.now()}:undefined);
     setKnowledgeOpen(false);
     change(s => {const next = openSession(s, id); return updateWorkspace(expandWorkspaceGroup(next, next.activeId), next.activeId, w => ({...w, sessionPanelOpen: false}));});
     setInbox(false); setDialog(null);
+  }
+  async function createManager(backend: string) {
+    if (!agents?.backends.some(item => item.id === backend && item.available) || manager || openingManager || persistence.readOnly) return;
+    const workspaceId = space.id;
+    setOpeningManager(true);
+    setManagerError('');
+    try {
+      await persistence.flush();
+      const id = await agents.openWorkspaceManager(workspaceId, backend);
+      if (current.current.activeId === workspaceId) openAgent(id);
+    } catch (error) {setManagerError(String(error));}
+    finally {setOpeningManager(false);}
   }
   function openReport(workspaceId: string, url: string, file: string) {
     setKnowledgeOpen(false);
@@ -178,10 +295,11 @@ export default function Workbench() {
     setInbox(false); setDialog(null);
   }
   function openNotice(notice: Notice) {
-    if (!current.current.spaces.some(w => w.id === notice.workspaceId)) return;
+    if (notice.target?.kind!=='pull'&&!current.current.spaces.some(w => w.id === notice.workspaceId)) return;
     change(s => ({...s, notices: s.notices.map(n => n.id === notice.id ? {...n, read: true} : n)}));
     const target = notice.target || (notice.sessionId ? {kind: 'session' as const, sessionId: notice.sessionId} : {kind: 'workspace' as const});
-    if (target.kind === 'report') openReport(notice.workspaceId, target.url, target.file);
+    if (target.kind === 'pull') openPull(target.url);
+    else if (target.kind === 'report') openReport(notice.workspaceId, target.url, target.file);
     else if (target.kind === 'session') openAgent(target.sessionId);
     else switchSpace(notice.workspaceId);
   }
@@ -193,13 +311,115 @@ export default function Workbench() {
     if (agents) agents.create({id, workspaceId: space.id, nodeId, backend: agentId || 'codex', title, cwd: space.cwd});
     setInbox(false);
   }
-  function changeGraph(graph: GraphState, tabId = focusedTabId) {if (graph.selectedId !== newNodeId) setNewNodeId(null); updateSpace(s => updateMapGraph(s, graph, tabId));}
-  function openNode(id: string) {
+  async function createPullSession(p:Pull,workspaceId:string,backend:NonNullable<AgentSession['agentId']>){
+    const workspace=current.current.spaces.find(w=>w.id===workspaceId);
+    if(!workspace||persistence.readOnly||!agents?.backends.some(item=>item.id===backend&&item.available))throw Error('工作区只读、已移除或所选执行器不可用');
+    const id=crypto.randomUUID(),title=boundedText(p.repo+' #'+p.number+' · '+p.title.replace(/[\r\n]+/g,' '),70);
+    const draft=['请检查这个 PR 的最新进展，给出下一步建议。',p.url,
+      p.branch+' → '+p.base+' · '+p.head,'CI '+ciLabel(p)+' · '+progress(p),
+      ...p.checks.filter(c=>c.status==='失败').map(c=>c.name+' '+c.url)].join('\n');
+    await invoke('pr_link',{url:p.url,session:id,link:true});
+    change(previous=>{
+      if(!previous.spaces.some(w=>w.id===workspaceId))return previous;
+      const created=createSession(previous,workspaceId,null,id,Date.now(),backend,title);
+      const next=updateWorkspace(expandWorkspaceGroup(created,workspaceId),workspaceId,w=>({...w,sessionPanelOpen:false}));
+      return {...next,sessions:next.sessions.map(s=>s.id===id?{...s,draft,cwd:workspace.cwd,integrationId:backend}:s)};
+    });
+    agents.create({id,workspaceId,nodeId:null,backend,title,cwd:workspace.cwd});
+    setKnowledgeOpen(false);setInbox(false);setDialog(null);
+  }
+  function summarizeBatch(batch:HubBatch, backend:NonNullable<AgentSession['agentId']>) {
+    if(!persistence.ready || persistence.readOnly || !canSummarizeBatch(batch))return;
+    const workspace=current.current.spaces.find(item=>item.id===batch.workspaceId);
+    if(!workspace)return;
+    const id=crypto.randomUUID(), at=Date.now();
+    const title=boundedText('汇总 · '+batch.title.replace(/[\r\n]+/g,' '),70);
+    const draft=batchDraft(batch);
+    const nodeId=commonOrigin(workspace,batch.members);
+    change(previous=>{
+      if(!previous.spaces.some(item=>item.id===workspace.id))return previous;
+      const created=createSession(previous,workspace.id,nodeId,id,at,backend,title);
+      const next=updateWorkspace(expandWorkspaceGroup(created,workspace.id),workspace.id,w=>({...w,sessionPanelOpen:false}));
+      return {...next,sessions:next.sessions.map(s=>s.id===id?{
+        ...s,draft,sourceBatch:batch.id,cwd:workspace.cwd,integrationId:agents?backend:s.integrationId,
+      }:s)};
+    });
+    agents?.create({id,workspaceId:workspace.id,nodeId,backend,title,cwd:workspace.cwd});
     setKnowledgeOpen(false);
-    setNewNodeId(null);
-    change(s=>{const target=s.spaces.find(w=>w.id===space.id);if(!target?.nodes.some(node=>node.id===id))return s;return updateWorkspace(selectWorkspaceTab(s,space.id),space.id,w=>({...w,graph:{...w.graph,selectedId:id,focusId:null,collapsed:[],camera:null}}));});
+    setInbox(false);
     setDialog(null);
   }
+  function branchFrom(source:AgentSession,branch:Branch){
+    if(persistence.readOnly)return;
+    const id=crypto.randomUUID(),at=Date.now(),groupId=crypto.randomUUID();
+    const {backend,title,draft,side}=branch;
+    const nodeId=source.nodeId;
+    const cwd=source.cwd??space.cwd;
+    change(current=>{
+      if(!current.sessions.some(s=>s.id===source.id&&s.workspaceId===space.id))return current;
+      const created=createSession(current,space.id,nodeId,id,at,backend,title);
+      const next={...created,sessions:created.sessions.map(s=>s.id!==id?s:{...s,draft,cwd,integrationId:agents?backend:s.integrationId})};
+      return side?openBeside(next,source,{kind:'session',sessionId:id,id,title},groupId):next;
+    });
+    agents?.create({id,workspaceId:space.id,nodeId,backend,title,cwd});
+    setInbox(false);
+  }
+  function changeGraph(graph: GraphState, tabId = focusedTabId) {if (graph.selectedId !== newNodeId) setNewNodeId(null); updateSpace(s => updateMapGraph(s, graph, tabId));}
+  const openNode=useCallback((id:string)=>{
+    setKnowledgeOpen(false);
+    setNewNodeId(null);
+    setLastKeep(undefined);
+    change(s=>revealNode(s,space.id,id));
+    setDialog(null);
+  },[change,space.id]);
+  function continueAt(target:Destination) {
+    if (target.kind==='session') openAgent(target.id);
+    else if (target.kind==='node') openNode(target.id);
+    else if (!persistence.readOnly && persistence.ready) {
+      setParallelSource(target.id ? {workspaceId:space.id,nodeId:target.id} : undefined);
+      setDialog(target.id?'nodeParallel':'parallel');
+    }
+  }
+  function openReferenceSource(workspaceId:string,nodeId:string) {
+    const source=current.current.spaces.find(w=>w.id===workspaceId);
+    if (!source?.nodes.some(item=>item.id===nodeId)) throw Error('来源已移除。');
+    setKnowledgeOpen(false);setInbox(false);setDialog(null);setNewNodeId(null);setLastKeep(undefined);
+    change(s=>revealNode(expandWorkspaceGroup(s,workspaceId),workspaceId,nodeId));
+  }
+  // Validate immediately so the dialog can keep its form and show a useful error.
+  // If a background event lands first, replay on the newer state instead of replacing it.
+  function checkedUpdate(update:(s:WorkbenchState)=>WorkbenchState) {
+    if (!persistence.ready||persistence.readOnly) throw Error('工作区暂时无法写入。');
+    const before=current.current, after=update(before);
+    edit(space.id,latest=>latest===before?after:update(latest));
+  }
+  function draftFromReference(nodeId:string,refId:string,backend:NonNullable<AgentSession['agentId']>) {
+    if (!persistence.ready||persistence.readOnly) throw Error('工作区暂时无法写入。');
+    if (agents&&!agents.backends.some(b=>b.available&&b.id===backend)) throw Error('执行器当前不可用，请重新选择。');
+    const id=crypto.randomUUID(), at=Date.now();
+    const before=current.current;
+    const create=(snapshot:WorkbenchState)=>createReferenceDraft(snapshot,space.id,nodeId,refId,backend,!!agents,id,at);
+    const after=create(before);
+    const created=after.sessions.find(item=>item.id===id)!;
+    // A native event may have advanced another session while this draft was being created.
+    edit(space.id,s=>s===before?after:create(s));
+    agents?.create({id,workspaceId:space.id,nodeId,backend,title:created.title,cwd:space.cwd});
+    setInbox(false);setDialog(null);
+  }
+  const keepReply=useCallback((sessionId:string,message:Message,excerpt?:string)=>{
+    const snapshot=current.current;
+    const session=snapshot.sessions.find(item=>item.id===sessionId && item.workspaceId===space.id);
+    const owner=snapshot.spaces.find(item=>item.id===space.id);
+    if(!session||!owner||snapshot.activeId!==owner.id)return;
+    const previous=retainedReply(owner,session.id,message.id,excerpt);
+    if(previous){openNode(previous.id);return;}
+    const parent=replyParent(owner,session);
+    const nodeId=crypto.randomUUID(), at=Date.now();
+    const title=replyTitle(excerpt??message.text,session.title);
+    const request={sessionId,message,excerpt,parentId:parent?.id??'',nodeId,at,title};
+    dispatch({type:'edit',workspaceId:owner.id,at,update:s=>retainReply(s,request)});
+    setLastKeep({workspaceId:owner.id,sessionId,id:nodeId});
+  },[space.id,openNode]);
   function selectTab(id: string) {
     const tab = space.dock.tabs.find(t => t.id === id);
     if (tab?.kind === 'session') openAgent(tab.sessionId);
@@ -235,6 +455,10 @@ export default function Workbench() {
   }
   function openMaterial(material: NodeMaterial | SessionMaterial, selected: MindNode) {
     const parsed=parseMaterialTarget(material.target);
+    if(parsed.kind==='file' && /[\\/]\.draftway-snapshots[\\/]/i.test(parsed.target) && isHtmlReport(parsed.target)){
+      change(s=>openLocalReport(s,space.id,parsed.target));
+      return;
+    }
     if ('sessionId' in material) {
       if (parsed.kind === 'web') {
         const tab: DockTab = {id: crypto.randomUUID(), kind: 'browser', title: material.title, url: parsed.target};
@@ -279,7 +503,16 @@ export default function Workbench() {
   }
   useEffect(() => {
     const listener = (event: KeyboardEvent) => {
-      if (document.querySelector('dialog[open]')) return;
+      if (event.defaultPrevented||event.isComposing||event.keyCode===229||document.querySelector('dialog[open]')) return;
+      if ((event.ctrlKey||event.metaKey)&&!event.altKey&&event.shiftKey&&event.key.toLowerCase()==='f'){
+        event.preventDefault();setInbox(false);setDialog('agents');return;
+      }
+      if((event.ctrlKey||event.metaKey)&&!event.altKey&&event.shiftKey&&event.key.toLowerCase()==='j'){
+        event.preventDefault();setInbox(false);setDialog('continue');return;
+      }
+      if((event.ctrlKey||event.metaKey)&&!event.altKey&&event.shiftKey&&event.key.toLowerCase()==='b'){
+        event.preventDefault();if(!event.repeat)setCompact(value=>!value);return;
+      }
       if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'k') {event.preventDefault(); setDialog(d => d === 'search' ? null : 'search'); return;}
       if (dialog) return;
       if (event.altKey && !event.ctrlKey && /^[1-9]$/.test(event.key)) {const next=current.current.spaces[Number(event.key)-1];if(next){event.preventDefault();switchSpace(next.id);}return;}
@@ -318,12 +551,15 @@ export default function Workbench() {
   for(const session of sessions)for(const id of sessionNodeIds(session)){const ids=nodeLinks.get(id)||new Set<string>();ids.add(session.id);nodeLinks.set(id,ids);}
   for(const node of space.nodes)for(const update of node.updates||[])if(update.sessionId&&knownSessions.has(update.sessionId)){const ids=nodeLinks.get(node.id)||new Set<string>();ids.add(update.sessionId);nodeLinks.set(node.id,ids);}
   const sessionCounts=Object.fromEntries([...nodeLinks].map(([id,sessions])=>[id,sessions.size]));
+  const activity=useMemo(()=>nodeActivity(state,space.id),[state.sessions,state.runs,space.nodes,space.id]);
   function mapView(tab: Extract<DockTab, {kind: 'map'}>) {
     const graph = mapGraph(space, tab.id);
     const selected = space.nodes.find(n => n.id === graph.selectedId && n.id !== newNodeId);
     const nodeSessions = selected ? sessions.filter(s => sessionNodeIds(s).includes(selected.id) || selected.updates?.some(u=>u.sessionId===s.id)) : [];
     const updates = (selected?.updates ?? []).filter(update => update.id !== 'migration-task-state').reverse();
     const changeView = (graph: GraphState) => changeGraph(graph, tab.id);
+    const setCompletion = persistence.readOnly ? undefined : (id: string, completed: boolean) =>
+      edit(space.id, s => setNodeCompletion(s, space.id, id, completed));
     return <div className="workspace-map-scene">
       <main className="workspace-map" aria-label="工作区"><GraphView key={`${space.id}-${tab.id}`} space={{...space, graph}} onChange={changeView}
         onBackgroundChange={persistence.readOnly ? undefined : background => updateSpace(w => updateMapGraph(w, {...mapGraph(w, tab.id), background}, tab.id))} editing={{
@@ -331,18 +567,38 @@ export default function Workbench() {
         undo:()=>{setNewNodeId(null);dispatch({type:'undo',workspaceId:space.id});},redo:()=>{setNewNodeId(null);dispatch({type:'redo',workspaceId:space.id});},
         sibling:nodeId=>{const id=crypto.randomUUID();edit(space.id,s=>createMapSibling(s,space.id,nodeId,id,tab.id));setNewNodeId(id);},
         remove:nodeId=>{setNewNodeId(null);edit(space.id,s=>deleteMapBranch(s,space.id,nodeId));},
+        setCompletion,
         move:(nodeId,targetId,position)=>edit(space.id,s=>moveMapBranch(s,space.id,nodeId,targetId,position,tab.id)),
         copy:(nodeId,cut)=>{const owner=current.current.spaces.find(w=>w.id===space.id)!;const ids=(typeof nodeId==='string'?[nodeId]:nodeId).filter(id=>owner.nodes.some(n=>n.id===id&&(!cut||n.parentId)));if(!ids.length)return null;const copied=copyMapBranch(owner,ids);nodeClipboard.current=copied;if(cut){setNewNodeId(null);edit(space.id,s=>deleteMapBranch(s,space.id,ids));}return copied;},
         paste:(nodeId,text,token)=>{try{const internal=text===undefined||token===nodeClipboard.current?.token?nodeClipboard.current:null;const nodes=clipboardNodes(text??nodeClipboard.current?.text??'',internal);const ids=nodes.map(()=>crypto.randomUUID());edit(space.id,s=>pasteMapBranch(s,space.id,nodeId,nodes,ids,tab.id));return ids[0]||null;}catch(error){dispatch({type:'error',message:String(error)});return null;}},
         failure:message=>dispatch({type:'error',message})
-      }} onInspect={id=>{setNewNodeId(null);changeView({...graph,selectedId:id});}} onRename={(id,title)=>{edit(space.id,s=>renameMapNode(s,space.id,id,title));if(id===newNodeId){setNewNodeId(null);changeView({...graph,selectedId:null});}}} autoEditId={newNodeId === graph.selectedId ? newNodeId : null} onAdd={parentId => {if (space.nodes.length >= 250) return; const id = crypto.randomUUID(); edit(space.id,s => createMapNode(s, space.id, parentId, id, tab.id)); setNewNodeId(id);}} sessionCounts={sessionCounts}/></main>
-      {selected && <NodeInspector key={`${space.id}-${selected.id}`} node={selected} onDelete={()=>{setNewNodeId(null);edit(space.id,s=>deleteMapBranch(s,space.id,selected.id));}} onEditBody={value=>edit(space.id,s=>editNodeBody(s,space.id,selected.id,value),"body:"+selected.id)} onClose={() => changeView({...graph, selectedId: null})} onFocus={() => changeView({...graph, focusId: selected.id, selectedId: null, collapsed: [], camera: null})}>
-        <NodeOverview space={space} node={selected} onDue={due=>edit(space.id,s=>updateWorkspace(s,space.id,w=>({...w,nodes:w.nodes.map(n=>n.id===selected.id?{...n,due}:n)})))} onOpen={id=>changeView({...graph,selectedId:id,focusId:null,camera:null})} onAdd={()=>{const id=crypto.randomUUID();edit(space.id,s=>{const next=addSubtask(s,space.id,selected.id,id);return next===s?s:updateWorkspace(next,space.id,w=>updateMapGraph(w,{...mapGraph(w,tab.id),selectedId:id,focusId:null,collapsed:graph.collapsed.filter(value=>value!==selected.id),camera:null},tab.id));});setNewNodeId(id);}}/>
-          <NodeMaterials node={selected} workspaceId={space.id} cwd={space.cwd} sessions={nodeSessions} readOnly={persistence.readOnly}
+      }} onInspect={id=>{setNewNodeId(null);changeView({...graph,selectedId:id});}} onRename={(id,title)=>{edit(space.id,s=>renameMapNode(s,space.id,id,title));if(id===newNodeId){setNewNodeId(null);changeView({...graph,selectedId:null});}}} autoEditId={newNodeId === graph.selectedId ? newNodeId : null} onAdd={parentId => {if (space.nodes.length >= 250) return; const id = crypto.randomUUID(); edit(space.id,s => createMapNode(s, space.id, parentId, id, tab.id)); setNewNodeId(id);}} sessionCounts={sessionCounts}
+        statusByNode={activity} onOpenSession={id=>openAgent(id)}/></main>
+      {selected && <NodeInspector key={`${space.id}-${selected.id}`} node={selected}
+        onSetCompletion={setCompletion && (completed => setCompletion(selected.id, completed))}
+        onDelete={()=>{setNewNodeId(null);edit(space.id,s=>deleteMapBranch(s,space.id,selected.id));}} onEditBody={value=>edit(space.id,s=>editNodeBody(s,space.id,selected.id,value),"body:"+selected.id)} onClose={() => changeView({...graph, selectedId: null})} onFocus={() => changeView({...graph, focusId: selected.id, selectedId: null, collapsed: [], camera: null})}>
+        <NodeLineage node={selected} space={space} sessions={sessions} onSource={openAgent} onNode={openNode}/>
+        <NodeDecisions node={selected} space={space} readOnly={!persistence.ready||persistence.readOnly}
+          onRecord={request=>checkedUpdate(s=>recordDecision(s,space.id,selected.id,request))} onNode={openNode}/>
+        <NodeReferences state={state} space={space} node={selected} readOnly={!persistence.ready||persistence.readOnly}
+          onAdd={(sourceSpaceId,sourceNodeId,excerpt)=>{
+            const request={id:crypto.randomUUID(),at:Date.now(),sourceSpaceId,sourceNodeId,excerpt};
+            checkedUpdate(s=>addReference(s,space.id,selected.id,request));
+          }}
+          onRemove={id=>checkedUpdate(s=>removeReference(s,space.id,selected.id,id))}
+          onSource={openReferenceSource} onDraft={(id,backend)=>draftFromReference(selected.id,id,backend)}/>
+        <NodeOverview space={space} node={selected} onDue={due=>edit(space.id,s=>updateWorkspace(s,space.id,w=>({...w,nodes:w.nodes.map(n=>n.id===selected.id?{...n,due}:n)})))} onOpen={id=>changeView({...graph,selectedId:id,focusId:null,camera:null})} onAdd={()=>{const id=crypto.randomUUID();edit(space.id,s=>addSubtask(s,space.id,selected.id,id,tab.id));setNewNodeId(id);}}/>
+          <NodeMaterials node={selected} replies={space.nodes.filter(item=>item.parentId===selected.id && item.sourceMessage)}
+            onReply={openNode} workspaceId={space.id} cwd={space.cwd} sessions={nodeSessions} readOnly={persistence.readOnly}
             onChange={update => updateNodeMaterials(selected.id, update)} onOpen={material => openMaterial(material, selected)}/>
           <section className="node-detail-section">
             <div className="detail-section-heading">
               <h3>关联会话{nodeSessions.length > 0 && <span className="detail-count">{nodeSessions.length}</span>}</h3>
+              <button className="text-button node-parallel" type="button" title="从节点发起并行任务" aria-label="从节点发起并行任务"
+                disabled={!persistence.ready||persistence.readOnly}
+                onClick={()=>{setParallelSource({workspaceId:space.id,nodeId:selected.id});setDialog('nodeParallel');}}>
+                <Layers size={13}/>并行
+              </button>
               <BackendPicker text="新建会话" label={`在${selected.title}中新建会话`} onChoose={agent => startSession(agent, selected.id)}
                 onOpen={() => {setInbox(false); updateSpace(w => ({...w, sessionPanelOpen: false}));}} onLink={() => setDialog('link')}/>
             </div>
@@ -378,14 +634,15 @@ export default function Workbench() {
     </div>;
   }
   if (!persistence.ready) return <div className="workbench-loading" data-tauri-drag-region>正在恢复工作区…<DesktopWindowControls/></div>;
-  const canCreateWorkspace = !persistence.readOnly && state.spaces.length < 20;
   const createMenuOpen = managementMenu?.kind === 'create';
   const workspaceTitle = knowledgeOpen ? '个人知识库' : space.name;
   const inlineTabs = !knowledgeOpen && space.dock.root.kind === 'group';
-  const windowTitle = <h1 title={workspaceTitle} onDoubleClick={() => {if (!knowledgeOpen && !persistence.readOnly) beginWorkspaceRename(space);}}>{workspaceTitle}</h1>;
+  const sidebarButton=<button type="button" className="icon-button sidebar-switch" title={(compact?'展开':'收起')+'侧栏（Ctrl+Shift+B）'} aria-label={compact?'展开侧栏':'收起侧栏'} aria-expanded={!compact} onClick={()=>setCompact(value=>!value)}><PanelLeft size={15}/></button>;
+  const windowTitle = <>{compact&&sidebarButton}<h1 title={workspaceTitle} onDoubleClick={() => {if (!knowledgeOpen && !persistence.readOnly) beginWorkspaceRename(space);}}>{workspaceTitle}</h1></>;
   const windowActions = <div className="workspace-titlebar-actions">
     <div className="workspace-actions">
       {!knowledgeOpen && <>
+        {agents && manager && <button className="text-button" title="AI 管家" onClick={() => openAgent(manager.id)}><Bot size={15}/>AI 管家</button>}
         <button className={`session-panel-toggle ${space.sessionPanelOpen ? 'active' : ''}`} aria-expanded={space.sessionPanelOpen}
           aria-controls="workspace-session-panel" onClick={() => updateSpace(w => ({...w, sessionPanelOpen: !w.sessionPanelOpen}))}>
           会话记录（{sessions.length}）<ChevronDown size={13}/>{sessions.some(s => s.unread) && <i className="unread-dot"/>}
@@ -405,7 +662,7 @@ export default function Workbench() {
   const renderWorkspace = (item: Workspace) => {
     const index = state.spaces.indexOf(item);
     const count = state.notices.filter(n => n.workspaceId === item.id && !n.read).length;
-    const running = state.runs.some(r => r.state === 'running' && state.sessions.some(s => s.id === r.sessionId && s.workspaceId === item.id)) || !!(item.review && background.reviews[item.id]?.runningCount);
+    const running = overview.some(r=>r.session.workspaceId===item.id&&r.status==='running') || !!(item.review && background.reviews[item.id]?.runningCount);
     return <WorkspaceEntry key={item.id} space={item} active={!knowledgeOpen && item.id === space.id} editing={renamingWorkspace?.id === item.id}
       dragging={workspaceDrag.dragging === item.id} dropEdge={workspaceDrag.destination?.neighbor?.id === item.id ? workspaceDrag.destination.neighbor.position : undefined}
       disabled={persistence.readOnly} title={item.name + (index < 9 ? ' · Alt+' + (index + 1) : '')} onOpen={() => switchSpace(item.id)}
@@ -414,7 +671,7 @@ export default function Workbench() {
     </WorkspaceEntry>;
   };
   const managementActions: ManagementAction[] = !managementMenu ? [] : managementMenu.kind === 'create' ? [
-    {label: '新建工作区', icon: LayoutGrid, disabled: !canCreateWorkspace, run: () => showWorkspaceCreation()},
+    {label: '新建工作区', icon: LayoutGrid, disabled: persistence.readOnly, run: () => showWorkspaceCreation()},
     {label: '新建分组', icon: FolderPlus, disabled: persistence.readOnly, run: () => setGroupEditor({})},
   ] : managementMenu.kind === 'workspace' ? [
     {label: '打开工作区', icon: FolderOpen, run: () => switchSpace(managementMenu.id)},
@@ -423,7 +680,7 @@ export default function Workbench() {
     ...(workspaceGroups.length ? [{label: '移动到分组', icon: FolderInput, disabled: persistence.readOnly, run: () => setMovingWorkspaceId(managementMenu.id)}] : []),
     {label: '删除工作区', icon: Trash2, separatorBefore: true, danger: true, disabled: persistence.readOnly, run: () => setDeletion({kind: 'workspace', id: managementMenu.id, name: managementMenu.name})},
   ] : managementMenu.kind === 'group' ? [
-    {label: '在组内新建工作区', icon: Plus, disabled: !canCreateWorkspace, run: () => showWorkspaceCreation(managementMenu.id)},
+    {label: '在组内新建工作区', icon: Plus, disabled: persistence.readOnly, run: () => showWorkspaceCreation(managementMenu.id)},
     {label: '重命名分组', icon: Pencil, shortcut: 'F2', disabled: persistence.readOnly, run: () => setGroupEditor({id: managementMenu.id})},
     {label: '上移分组', icon: ArrowUp, disabled: persistence.readOnly || menuGroupIndex < 1,
       run: () => change(s => moveWorkspaceGroup(s, managementMenu.id, -1))},
@@ -454,8 +711,8 @@ export default function Workbench() {
       keyboard: !event.clientX && !event.clientY});
   }}>
     <div className="workspace-frame">
-    <aside className="shell-sidebar" aria-label="主导航">
-      <div className="sidebar-brand" data-tauri-drag-region><Star size={16}/><span>Draftway</span></div>
+    <aside hidden={compact} className="shell-sidebar" aria-label="主导航">
+      <div className="sidebar-brand" data-tauri-drag-region><Star size={16}/><span>Draftway</span>{!compact&&sidebarButton}</div>
       <nav className="global-navigation">
         <div className="sidebar-search-row">
           <button type="button" className="sidebar-search" onClick={() => setDialog('search')}><Search size={16}/>搜索<kbd>Ctrl K</kbd></button>
@@ -466,10 +723,15 @@ export default function Workbench() {
               setManagementMenu(createMenuOpen ? null : {kind: 'create', trigger, x: box.left, y: box.bottom + 6, keyboard: event.detail === 0});
             }}><Plus size={18}/></button>
         </div>
+        <button className="agent-hub-open" aria-label="Agent 总览" title="所有工作区的会话和消息（Ctrl+Shift+F）" onClick={()=>{setInbox(false);setDialog('agents');}}><Activity size={16}/>Agent 总览
+          {awaiting?<small data-waiting>{awaiting} 待处理</small>:runningCount?<small>{runningCount} 运行中</small>:<kbd>Ctrl ⇧ F</kbd>}</button>
+        {monitor.data.enabled&&<button className="agent-hub-open" aria-label="我的 PR" onClick={()=>openPull()}><GitPullRequest size={16}/>我的 PR
+          {actionable>0&&<small data-waiting>{actionable} 需处理</small>}</button>}
+        {isTauri() && issueBoardEnabled && <button className="agent-hub-open" onClick={openIssueBoard}><CircleDot size={16}/>Issue 看板</button>}
         <button className={knowledgeOpen?'active':''} aria-current={knowledgeOpen?'page':undefined} onClick={()=>{setKnowledgeVisited(true);setKnowledgeOpen(true);setDialog(null);setInbox(false);}}><BookOpen size={17}/>个人知识库</button>
       </nav>
       <div className="sidebar-label">工作区</div>
-      <nav className="workspace-list" aria-label="工作区" {...workspaceDrag.handlers}>
+      <nav ref={workspaceList} className="workspace-list" aria-label="工作区" {...workspaceDrag.handlers}>
         {workspaceGroups.map(group => <WorkspaceGroupEntry key={group.id} group={group} active={!knowledgeOpen && group.workspaceIds.includes(space.id)}
           dropping={workspaceDrag.destination?.groupId === group.id && !workspaceDrag.destination.neighbor}
           canRename={!persistence.readOnly}
@@ -486,6 +748,23 @@ export default function Workbench() {
           <div className="sidebar-label workspace-top-level-drop" data-workspace-drop-ungrouped
             data-workspace-drop-target={workspaceDrag.destination?.groupId === '' && !workspaceDrag.destination.neighbor || undefined}>移到顶层</div>}
       </nav>
+      {!knowledgeOpen&&<section className="sidebar-chats">
+        <button type="button" className="resume-open" aria-label="继续工作" title="继续工作（Ctrl+Shift+J）"
+          aria-keyshortcuts="Control+Shift+J" onClick={()=>{setDialog('continue');setInbox(false);}}>
+          <History size={15}/>继续工作<kbd>Ctrl ⇧ J</kbd>
+        </button>
+        <header><span>近期会话</span><BackendPicker label="新建工作区会话" onOpen={()=>setInbox(false)} onChoose={backend=>startSession(backend)}/></header>
+        <nav aria-label="近期会话">{recentSessions.map(({session,status,label,provider,preview})=>{
+          const Icon=status==='input'?CirclePause:status==='error'?CircleAlert:status==='running'?LoaderCircle:MessageSquare;
+          return <button key={session.id} data-session-id={session.id} data-status={status} aria-current={focusedSession?.id===session.id?'page':undefined}
+            title={provider+' · '+label+'\n'+session.title+'\n'+preview.slice(0,130)} onClick={()=>openAgent(session.id)}>
+            <Icon size={14} className={status==='running'?'spinning':''}/><span>{session.title}</span>
+            {status==='input'||status==='error'?<small>{label}</small>:session.unread?<i aria-label="未读结果"/>:null}
+          </button>;
+        })}</nav>
+        {!recentSessions.length&&<BackendPicker label="选择执行器开始对话" text="开始对话" onOpen={()=>setInbox(false)} onChoose={backend=>startSession(backend)}/>}
+        <button className="sidebar-start" disabled={!persistence.ready||persistence.readOnly} onClick={()=>setDialog('parallel')}><Plus size={13}/>并行任务</button>
+      </section>}
       <div className="sidebar-bottom">
         <span><span className="profile-avatar">我</span><span>个人空间</span></span>
         <div className="sidebar-utilities">
@@ -512,6 +791,17 @@ export default function Workbench() {
         if (tab.kind === 'report') return <ReportView workspaceId={space.id} tab={tab} onDashboard={() => updateSpace(w => ({...w, dock: openDockTab(w.dock, {id: w.dock.tabs.find(t=>t.kind==='browser'&&t.url===tab.url)?.id||crypto.randomUUID(), kind: 'browser', title: 'PR 检视看板', url: tab.url})}))}/>;
         const session = state.sessions.find(s => s.id === tab.sessionId)!;
         return <SessionView state={state} session={session} active={active&&!knowledgeOpen} visible={visible&&!knowledgeOpen} change={change}
+          jump={jump?.sessionId===session.id?jump:undefined}
+          onBatch={openBatch} onTreeReview={inspectTree}
+          onKeep={persistence.ready&&!persistence.readOnly?keepReply:undefined}
+          keepNotice={lastKeep?.sessionId===session.id && lastKeep.workspaceId===space.id && <KeepNotice
+            node={kept} parent={space.nodes.find(item=>item.id===kept?.parentId)} error={editor.error}
+            onOpen={openNode} onClose={()=>setLastKeep(undefined)}/>}
+          review={{onSave:updateNodeMaterials,onBeside:tab=>{
+            const groupId=crypto.randomUUID();
+            change(current=>openBeside(tab.kind==='session'?openSession(current,tab.sessionId):current,session,tab,groupId));
+          }}}
+          onBranch={!persistence.readOnly?branch=>branchFrom(session,branch):undefined}
           onDelete={canDeleteSession(session) ? () => requestSessionDeletion(session) : undefined}
           onNode={id => {const nodeId = id || session.nodeId; if (nodeId) openNode(nodeId);}}/>;
       }}/></div>
@@ -519,12 +809,50 @@ export default function Workbench() {
       {!knowledgeOpen&&space.sessionPanelOpen && <aside className="workspace-session-panel" id="workspace-session-panel" aria-label="当前工作区会话">
         <header><h2>会话记录（{sessions.length}）</h2><button className="icon-button" aria-label="收起会话面板" onClick={() => updateSpace(w => ({...w, sessionPanelOpen: false}))}><X size={16}/></button></header>
         <SessionManagement key={space.id} state={state} workspaceId={space.id} disabled={!persistence.ready || persistence.readOnly} onOpen={openAgent} onRename={renameManagedSession} onDelete={requestSessionDeletion}/>
+        {agents && !manager && !persistence.readOnly && <button className="outline-button" onClick={() => {
+          setManagerBackend('');setManagerError('');setDialog('manager');
+        }}><Bot size={15}/>创建 AI 管家</button>}
       </aside>}
 
     </div>
     </div>
     </div>
-    <footer className="shell-status"><span>{(persistence.error || mapError) ? <><CircleAlert size={12}/>{persistence.error || mapError}<button onClick={persistence.retry}>{persistence.readOnly ? '重试读取' : '重试保存'}</button></> : <><span className="saved-dot"/>{persistence.saved ? '已保存到本机' : '正在保存'}</>}</span><span>Alt + 1…9 切换工作区 · Ctrl + Tab 切换最近页签</span></footer>
+    <footer className="shell-status"><span>{(persistence.error || mapError) ? <><CircleAlert size={12}/>{persistence.error || mapError}<button onClick={persistence.retry}>{persistence.readOnly ? '重试读取' : '重试保存'}</button></> : <><span className="saved-dot"/>{persistence.saved ? '已保存到本机' : '正在保存'}</>}</span><button type="button" className="status-agents" onClick={()=>{setInbox(false);setDialog('agents');}}><Activity size={13}/>{runningCount} 运行中 · {awaiting} 待处理 <kbd>Ctrl ⇧ F</kbd></button></footer>
+    {dialog==='tree'&&inspected&&<WorktreeReview key={inspected.id} session={inspected} state={state} onClose={closeTree}
+      onPeer={id=>inspectTree(id,!!batchId)} onRemoved={()=>{
+        change(s=>({...s,sessions:s.sessions.map(item=>item.id===inspected.id&&item.worktree
+          ?{...item,worktree:{...item.worktree,removed:true}}:item)}));
+        closeTree();
+      }}/>}
+    {dialog==='continue'&&<ContinueWork key={space.id} state={state} space={space} onGo={continueAt} onClose={()=>setDialog(null)}/>}
+    {(dialog==='agents'||dialog==='batch')&&<AgentHub state={state} onClose={()=>setDialog(null)} onOpen={openAgent}
+      onSummarize={persistence.ready&&!persistence.readOnly?summarizeBatch:undefined}
+      initialBatch={dialog==='batch'?batchId:undefined} onTreeReview={id=>inspectTree(id,true)}
+      onParallel={persistence.ready&&!persistence.readOnly?()=>setDialog('parallel'):undefined}/>}
+    {(dialog==='parallel'||dialog==='nodeParallel')&&<ParallelTasks key={JSON.stringify([space.id,parallelNode?.id??null])} space={space} node={parallelNode} onClose={()=>setDialog(null)} onLaunch={async(tasks,send,mode,probe)=>{
+      if(!persistence.ready||persistence.readOnly)throw Error('工作区暂时无法写入。');
+      if(dialog==='nodeParallel'&&!parallelNode)throw Error('发起任务的节点已不存在。');
+      const nodeId=parallelNode?.id??null;
+      if(mode!=='shared'||(agents&&nodeId))await persistence.flush();
+      const owner=current.current.spaces.find(item=>item.id===space.id);
+      if(!owner || current.current.activeId!==space.id || (nodeId&&!owner.nodes.some(item=>item.id===nodeId)))
+        throw Error('工作区或节点已变化，请重新发起任务。');
+      const at=Date.now();
+      if(mode==='shared'){
+        change(s=>assignTasks(s,space.id,tasks,!!agents,send,at,nodeId));
+        tasks.forEach((task,i)=>agents?.create({id:task.id,workspaceId:space.id,nodeId,backend:task.backend,title:taskTitle(task,i),cwd:space.cwd}));
+      }else{
+        const prepared=await prepareTrees(space,tasks,mode,probe,nodeId);
+        const ids=new Set(prepared.map(s=>s.id));
+        change(s=>{
+          const existing=s.sessions.filter(item=>!ids.has(item.id));
+          let next=assignTasks({...s,sessions:existing},space.id,tasks,true,send,at,nodeId);
+          for(const record of prepared)next=mergeNativeSession(next,record,true,false);
+          return next;
+        });
+      }
+      setKnowledgeOpen(false);setDialog(null);
+    }}/>}
     {inbox && <aside className="notification-panel" aria-label="通知中心"><header><h2>通知</h2><button className="text-button" onClick={() => change(s => ({...s, notices: s.notices.map(n => ({...n, read: true})), sessions: s.sessions.map(session => ({...session, unread: false}))}))}>全部已读</button><button className="icon-button" aria-label="关闭通知中心" onClick={() => setInbox(false)}><X size={16}/></button></header>{background.error && <p className="tool-error" role="alert">{background.error}</p>}{state.spaces.filter(w => w.review).map(w => {const status = background.reviews[w.id]; return <div className="review-status" key={w.id}><strong>{w.name}</strong><small>{!status ? agents ? '正在连接检视服务' : '请在 Windows 版跟踪状态' : !status.connected ? `连接中断 · ${status.error}` : status.error || `${status.runningCount} 个 PR 处理中${status.paused ? ' · 已暂停调度' : ''}`}</small>{status?.historyGap && <small>离线期间可能有遗漏，请查看原看板。</small>}{status?.reports.slice(0, 5).map(report => <button className="text-button" key={report.file} onClick={() => openReport(w.id, status.url, report.file)}>{report.prs.map(n => `#${n}`).join('、') || '检视报告'} · {report.state === 'running' ? '进行中' : report.state === 'succeeded' ? '已完成' : report.state === 'failed' ? '失败' : '状态待确认'}<ChevronRight size={12}/></button>)}</div>;})}{[...state.notices].reverse().map(n => <button key={n.id} className={`notice-row ${n.read ? '' : 'unread'}`} onClick={() => openNotice(n)}><Bell size={15}/><span><strong>{n.title}</strong><small>{n.body || state.sessions.find(s => s.id === n.sessionId)?.title || state.spaces.find(w => w.id === n.workspaceId)?.name}</small></span><ChevronRight size={14}/></button>)}{!state.notices.length && <Empty title="这里暂时很安静"/>}</aside>}
     {managementMenu && <ManagementMenu key={managementMenu.kind} x={managementMenu.x} y={managementMenu.y} keyboard={managementMenu.keyboard}
       trigger={createMenuOpen ? managementMenu.trigger : undefined} actions={managementActions} onClose={() => setManagementMenu(null)}/>}
@@ -550,19 +878,48 @@ export default function Workbench() {
       onClose={() => setDialog(null)} onCreate={(name, templateId, cwd, groupId) => {
       const template = state.templates?.find(item => item.id === templateId);
       const next = template ? fromTemplate(name, template) : createWorkspace(name, 'blank');
-      change(s => s.spaces.length >= 20 ? s : moveWorkspaceToGroup({...s, activeId: next.id, spaces: [...s.spaces, {...next, cwd}]}, next.id, groupId));
+      change(s => moveWorkspaceToGroup({...s, activeId: next.id, spaces: [...s.spaces, {...next, cwd}]}, next.id, groupId));
       setDialog(null);
     }}/>}
 
-    {dialog === 'plugins' && <PluginManagerDialog onClose={()=>setDialog(null)}/>}
+    {dialog==='pulls'&&<MonitorDialog monitor={monitor} state={state} initialUrl={selectedPull} onOpen={openAgent} onCreate={persistence.readOnly?undefined:createPullSession} onClose={()=>setDialog(null)}/>}
+    {dialog === 'issues' && issueBoardEnabled && <IssueBoardDialog repositories={monitor.pulls} onClose={() => setDialog(null)}/>}
+    {dialog === 'plugins' && <PluginManagerDialog builtins={<>
+      <MonitorCard monitor={monitor}/>
+      <IssueBoardCard enabled={issueBoardEnabled} onToggle={toggleIssueBoard} onOpen={openIssueBoard}/>
+    </>} onClose={()=>setDialog(null)}/>}
     {dialog === 'localServices' && <LocalServices onOpen={openLocalService} onClose={() => setDialog(null)}/>}
     {dialog === 'settings' && <Dialog title="接入与设置" onClose={() => setDialog(null)}>
       <AppearancePicker value={appearance.choice} onChange={appearance.setChoice}/>
       <p className="muted">{agents ? '使用本机已安装的执行器。会话、来源标识和执行记录由 Draftway 保存。' : '浏览器模式使用模拟器；真实 Agent 请在 Windows 版中操作。'}</p>
-      <div className="integration-list">{integrations.filter(i => ['codex', 'claude', 'pi'].includes(i.id)).map(i => <div key={i.id}><Terminal size={16}/><span><strong>{i.name}</strong><small>{i.description}</small></span><span className="small-tag">{agents?.backends.find(backend => backend.id === i.id)?.available ? '已发现' : '未发现'}</span></div>)}</div>
+      <div className="integration-list">{integrations.filter(i => ['codex', 'claude', 'pi'].includes(i.id)).map(i => {
+        const backend = agents?.backends.find(backend => backend.id === i.id);
+        const scan = agents?.backendScan;
+        const status = scan?.status === 'checking' || scan?.status === 'idle' ? '正在检测'
+          : scan?.status === 'failed' ? '检测失败' : backend?.available ? '已发现' : '未发现';
+        return <div key={i.id}><Terminal size={16}/><span><strong>{i.name}</strong><small>{i.description}</small></span><span className="small-tag" title={scan?.message || backend?.detail}>{status}</span></div>;
+      })}</div>
+      {agents && <button type="button" className="outline-button" disabled={agents.backendScan.status === 'checking'} onClick={() => {void agents.refreshBackends();}}>重新检测</button>}
       <p className="quiet-note">地图、会话和更新记录保存在本机。Windows 版收起或切换工作区后继续执行；退出 Draftway 会停止本机执行器。</p>
     </Dialog>}
-    {dialog === 'customize' && <CustomizeDialog space={space} onClose={() => setDialog(null)} onSave={(name, cwd, review, materialRoots) => {updateSpace(w => ({...w, name, cwd, review, materialRoots})); setDialog(null);}} onPlace={(title, body, kind) => {const node: MindNode = {id: crypto.randomUUID(), parentId: space.nodes.find(n => !n.parentId)!.id, side: 1, kind, title:boundedText(title,120), body, progress: 0, due: '', }; updateSpace(w => ({...w, nodes: [...w.nodes, node], graph: {...w.graph, selectedId: node.id, camera: null}})); change(s => selectWorkspaceTab(s, space.id)); setDialog(null);}}>
+    {dialog === 'manager' && agents && <Dialog title="创建 AI 管家" onClose={() => {if (!openingManager) setDialog(null);}}>
+      <form onSubmit={event => {event.preventDefault(); void createManager(managerBackend);}}>
+        <p>管家可读取本工作区的会话和地图，并按你的指示拆任务、启动会话和跟进进度。</p>
+        <label className="field">执行器<select required value={managerBackend} disabled={openingManager} onChange={event => setManagerBackend(event.target.value)}>
+          <option value="" disabled>选择执行器</option>
+          {Object.entries(agentNames).map(([id, name]) => <option key={id} value={id}
+            disabled={!agents.backends.some(backend => backend.id === id && backend.available)}>{name}</option>)}
+        </select></label>
+        {managerError && <p className="tool-error" role="alert">{managerError}</p>}
+        <footer>
+          <button type="button" className="outline-button" disabled={openingManager} onClick={() => setDialog(null)}>暂不创建</button>
+          <button type="submit" className="primary-button" disabled={openingManager || !agents.backends.some(backend => backend.id === managerBackend && backend.available)}>
+            {openingManager ? '正在创建…' : '创建'}
+          </button>
+        </footer>
+      </form>
+    </Dialog>}
+    {dialog === 'customize' && <CustomizeDialog space={space} onClose={() => setDialog(null)} onSave={(name, cwd, review, materialRoots) => {updateSpace(w => ({...w, name, cwd, review, materialRoots})); setDialog(null);}} onPlace={(title, body, kind) => {const node: MindNode = {id: crypto.randomUUID(), parentId: space.nodes.find(n => !n.parentId)!.id, side: 1, kind, title:boundedText(title,120), body, progress: 0, due: '', }; updateSpace(w => ({...w, nodes: [...w.nodes, node], graph: {...w.graph, selectedId: node.id}})); change(s => selectWorkspaceTab(s, space.id)); setDialog(null);}}>
       <section className="workspace-delete-section"><button type="button" className="outline-button danger-text" disabled={!persistence.ready || persistence.readOnly} onClick={() => {setDialog(null); setDeletion({kind: 'workspace', id: space.id, name: space.name});}}><Trash2 size={15}/>删除工作区</button><p className="quiet-note">删除此工作区的地图、布局和全部会话。删除最后一个工作区后会创建空白工作区。</p></section>
       <CompositionSettings workspaceName={space.name} templates={state.templates||[]} integrations={state.externalIntegrations||[]} onTemplate={name=>change(s=>{const old=s.templates?.find(t=>t.name===name);const template=layoutTemplate(space,old?.id||crypto.randomUUID(),name);return{...s,templates:[...(s.templates||[]).filter(t=>t.id!==template.id),template]};})} onRemoveTemplate={id=>change(s=>({...s,templates:s.templates?.filter(t=>t.id!==id)}))} onIntegration={integration=>change(s=>({...s,externalIntegrations:[...(s.externalIntegrations||[]).filter(i=>i.id!==integration.id),integration]}))} onRemoveIntegration={id=>change(s=>({...s,externalIntegrations:s.externalIntegrations?.filter(i=>i.id!==id)}))}/>
     </CustomizeDialog>}

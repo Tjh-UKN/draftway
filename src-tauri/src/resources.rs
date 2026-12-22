@@ -8,9 +8,12 @@ pub struct TextFile {pub path: String, pub name: String, pub text: String}
 pub fn display_path(path: &Path) -> String {let value=path.to_string_lossy();if let Some(unc)=value.strip_prefix(r"\\?\UNC\") {format!(r"\\{unc}")}else{value.strip_prefix(r"\\?\").unwrap_or(&value).into()}}
 pub fn space(store: &Store, id: &str) -> Result<Value> {
     let mut space=workspace_state::load(store)?.and_then(|value|value["spaces"].as_array()?.iter().find(|w|w["id"]==id).cloned()).ok_or("工作区不存在")?;
-    space["_ownedRoot"]=Value::Null;
-    if !id.is_empty()&&id.len()<=100&&id.bytes().all(|b|b.is_ascii_alphanumeric()||[b'-',b'_'].contains(&b)) {if let (Ok(root),Ok(owned))=(store.root.canonicalize(),store.root.join("agents/workspaces").join(id).canonicalize()){if owned.is_dir()&&owned.starts_with(root){space["_ownedRoot"]=serde_json::json!(display_path(&owned));}}}
+    set_owned_root(store, id, &mut space);
     Ok(space)
+}
+pub(crate) fn set_owned_root(store: &Store, id: &str, space: &mut Value) {
+    space["_ownedRoot"]=Value::Null;
+    if valid_id(id) {if let (Ok(root),Ok(owned))=(store.root.canonicalize(),store.root.join("agents/workspaces").join(id).canonicalize()){if owned.is_dir()&&owned.starts_with(root){space["_ownedRoot"]=serde_json::json!(display_path(&owned));}}}
 }
 fn roots(space: &Value) -> Vec<PathBuf> {
     space["cwd"].as_str().map(PathBuf::from).into_iter().chain(space["_ownedRoot"].as_str().map(PathBuf::from)).chain(space["materialRoots"].as_array().into_iter().flatten().filter_map(|root|root["path"].as_str().map(PathBuf::from))).filter_map(|path|path.canonicalize().ok()).filter(|path|path.is_dir()).collect()
@@ -133,9 +136,43 @@ pub fn manual_material_open(store: &Store, workspace: &str, node: &str, id: &str
     }
     Ok(MaterialOpen::Obsidian(url))
 }
+fn valid_id(id: &str) -> bool {
+    !id.is_empty() && id.len() <= 100 && id.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+}
+
+// Keep worktrees out of roots(): workspace tools must not inherit broad access
+// to sibling agents' source files. Only the desktop HTML viewer uses this grant.
+pub(crate) fn worktree_cwd(store: &Store, workspace: &str, session: &str, cwd: &Path) -> Option<PathBuf> {
+    if !valid_id(workspace) || !valid_id(session) { return None; }
+    let expected = store.root.canonicalize().ok()?.join("worktrees").join(workspace).join(session);
+    if expected.canonicalize().ok()? != expected { return None; }
+    let directory = cwd.canonicalize().ok()?;
+    (directory.is_dir() && directory.starts_with(expected)).then_some(directory)
+}
+
+fn registered_tree(store: &Store, workspace: &str, candidate: &Path) -> Option<PathBuf> {
+    if !valid_id(workspace) { return None; }
+    let base = store.root.canonicalize().ok()?.join("worktrees").join(workspace);
+    let session = candidate.strip_prefix(base).ok()?.iter().next()?.to_str()?;
+    if !valid_id(session) { return None; }
+    let db = rusqlite::Connection::open_with_flags(store.root.join("agents/agent-sessions.sqlite3"),
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).ok()?;
+    let cwd: String = db.query_row(
+        "SELECT json_extract(data,'$.cwd') FROM agent_sessions WHERE id=?1
+         AND json_extract(data,'$.workspaceId')=?2 AND json_type(data,'$.worktree')='object'
+         AND json_extract(data,'$.worktree.id')=?1 AND json_extract(data,'$.worktree.removed')=0",
+        [session, workspace], |row| row.get(0),
+    ).ok()?;
+    worktree_cwd(store, workspace, session, Path::new(&cwd)).filter(|root| candidate.starts_with(root))
+}
+
 pub fn workspace_html(store:&Store,workspace:&str,value:&str)->Result<TextFile>{
     if value.len()>32768||value.chars().any(char::is_control){return Err("文件路径无效".into());}
-    let space=space(store,workspace)?;let path=target(&space,value)?;
+    let space=space(store,workspace)?;
+    let path = target(&space,value).or_else(|err| {
+        let path = local_document(&file_path(value)?)?;
+        registered_tree(store, workspace, &path).map(|_| path).ok_or(err)
+    })?;
     if !path.extension().and_then(|ext|ext.to_str()).is_some_and(|ext|["html","htm"].contains(&ext.to_ascii_lowercase().as_str())){return Err("内置浏览器预览支持 HTML 文件".into());}
     let file=read(path)?;if file.text.len()>1_000_000{return Err("HTML 超过 1 MB".into());}Ok(file)
 }
@@ -156,6 +193,36 @@ fn session_file_path(cwd: &str, value: &str) -> Result<PathBuf> {
     #[cfg(windows)] if requested.to_string_lossy().get(2..).is_some_and(|tail|tail.contains(':')){return Err("文件路径无效".into());}
     Ok(if requested.is_absolute() {requested} else {Path::new(cwd).join(requested)})
 }
+fn mounted_file_path(value: &str) -> std::borrow::Cow<'_, str> {
+    #[cfg(windows)]
+    if value.get(..5).is_some_and(|prefix| prefix.eq_ignore_ascii_case("/mnt/")) {
+        if let Some([drive, b'/']) = value.as_bytes().get(5..7) {
+            if drive.is_ascii_alphabetic() {
+                return format!("{}:/{}", drive.to_ascii_uppercase() as char, &value[7..]).into();
+            }
+        }
+    }
+    value.into()
+}
+
+pub(crate) fn material_file_key(value: &str) -> String {
+    let value = mounted_file_path(value);
+    #[cfg(windows)]
+    if let Ok(path) = file_path(&value) {
+        if path.is_absolute() {
+            return display_path(&path).replace('/', "\\").to_lowercase();
+        }
+    }
+    value.into_owned()
+}
+
+pub(crate) fn material_attachment_path(space: &Value, cwd: &str, value: &str) -> Result<PathBuf> {
+    if value.trim().is_empty() { return Err("素材路径不能为空".into()); }
+    let requested = session_file_path(cwd, &mounted_file_path(value))?;
+    let path = scoped(space, &requested)?;
+    if !path.is_file() { return Err("请选择现有的素材文件".into()); }
+    Ok(path)
+}
 fn openable_session_path(path: PathBuf) -> Result<PathBuf> {
     let ext=path.extension().and_then(|e|e.to_str()).unwrap_or("").to_ascii_lowercase();
     if !path.is_dir()&&!["html","htm","md","markdown","txt","pdf","docx","xlsx","pptx","png","jpg","jpeg","gif","webp","svg","csv","log","json","yaml","yml","toml","excalidraw","mindmap"].contains(&ext.as_str()){
@@ -165,8 +232,10 @@ fn openable_session_path(path: PathBuf) -> Result<PathBuf> {
 }
 
 pub fn available_session_materials(store: &Store, workspace: &str, cwd: &str, paths: Vec<String>) -> Result<Vec<String>> {
-    let workspace_roots = roots(&space(store, workspace)?);
-    let temp_root = std::env::temp_dir().canonicalize().ok();
+    let mut workspace_roots = roots(&space(store, workspace)?);
+    let tree = Path::new(cwd).canonicalize().ok().and_then(|path| registered_tree(store, workspace, &path));
+    let temp_root = std::env::temp_dir().canonicalize().ok().filter(|tmp| !tree.as_ref().is_some_and(|path| path.starts_with(tmp)));
+    workspace_roots.extend(tree);
     Ok(available_session_files(&workspace_roots, cwd, temp_root.as_deref(), paths))
 }
 fn available_session_files(workspace_roots: &[PathBuf], cwd: &str, temp_root: Option<&Path>, paths: Vec<String>) -> Vec<String> {

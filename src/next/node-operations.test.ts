@@ -1,7 +1,7 @@
 import {describe,expect,it} from 'vitest';
-import {createSession,editNodeBody,initialWorkbench,mapGraph,openMapTab,parseWorkbench,renameMapNode,startDemoRun,type WorkbenchState} from './core';
+import {addSubtask,createMapNode,createSession,editNodeBody,initialWorkbench,mapGraph,openMapTab,parseWorkbench,renameMapNode,startDemoRun,updateMapGraph,type WorkbenchState} from './core';
 import {openDockTab} from './docking';
-import {clipboardNodes,copyMapBranch,createMapSibling,deleteMapBranch,moveMapBranch,pasteMapBranch} from './node-operations';
+import {clipboardNodes,copyMapBranch,createMapSibling,deleteMapBranch,moveMapBranch,pasteMapBranch,setNodeCompletion} from './node-operations';
 import {initialMapEditor,mapEditorReducer,type MapEditor} from './map-editor';
 
 function edit(editor:MapEditor,update:(s:WorkbenchState)=>WorkbenchState,key?:string,at=1){return mapEditorReducer(editor,{type:'edit',workspaceId:'design',update,key,at});}
@@ -9,6 +9,39 @@ const undo=(editor:MapEditor)=>mapEditorReducer(editor,{type:'undo',workspaceId:
 const redo=(editor:MapEditor)=>mapEditorReducer(editor,{type:'redo',workspaceId:'design'});
 
 describe('mind map editing',()=>{
+  it('keeps the current camera and focused branch when adding nodes in a map tab', () => {
+    const state = initialWorkbench();
+    const space = state.spaces[0];
+    const tabId = 'other';
+    const camera = {x: -190, y: 47, zoom: 1.65};
+    state.spaces[0] = updateMapGraph(openMapTab(space, space.dock.activeGroupId, tabId),
+      {selectedId: 'think', focusId: 'think', collapsed: ['think', 'act'], camera}, tabId);
+    for (const added of [
+      createMapNode(state, space.id, 'think', 'new-node', tabId),
+      createMapSibling(state, space.id, 'simplicity', 'new-node', tabId),
+      addSubtask(state, space.id, 'think', 'new-node', tabId),
+      pasteMapBranch(state, space.id, 'think', clipboardNodes('新节点', null), ['new-node'], tabId),
+    ]) {
+      expect(added.spaces[0].nodes.some(n => n.id === 'new-node')).toBe(true);
+      expect(mapGraph(added.spaces[0], tabId)).toMatchObject({camera, focusId: 'think', collapsed: ['act']});
+      expect(mapGraph(added.spaces[0])).toBe(space.graph);
+    }
+    const siblingOfFocus = createMapSibling(state, space.id, 'think', 'outside', tabId);
+    expect(mapGraph(siblingOfFocus.spaces[0], tabId)).toMatchObject({camera, focusId: null, selectedId: 'outside'});
+  });
+  it('saves and reverses node completion without completing any child or changing task progress', () => {
+    const initial = initialWorkbench();
+    const status = (state: WorkbenchState, id = 'act') => state.spaces[0].nodes.find(node => node.id === id)?.status;
+    const editor = edit(initialMapEditor(initial), state => setNodeCompletion(state, 'design', 'act', true));
+    expect(editor.state.spaces[0].nodes).toEqual(initial.spaces[0].nodes.map(node =>
+      node.id === 'act' ? {...node, status: 'completed'} : node));
+    expect(status(parseWorkbench(JSON.parse(JSON.stringify(editor.state))))).toBe('completed');
+    expect(status(undo(editor).state)).toBeUndefined();
+    expect(status(redo(undo(editor)).state)).toBe('completed');
+    expect(setNodeCompletion(editor.state, 'design', 'act', true)).toBe(editor.state);
+    const reopened = setNodeCompletion(editor.state, 'design', 'act', false);
+    expect(status(parseWorkbench(JSON.parse(JSON.stringify(reopened))))).toBeUndefined();
+  });
   it('deletes a branch and repairs all map/material/session references while retaining conversations',()=>{
     let state=createSession(initialWorkbench(),'design','simplicity','s',1);state.sessions[0].linkedNodeIds=['simplicity','composition'];
     state=startDemoRun(state,'s','Keep the conversation','succeeded','run',2,'artifact','simplicity');

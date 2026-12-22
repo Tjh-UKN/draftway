@@ -26,7 +26,7 @@
     <td width="43%" valign="middle">
       <h3>给工作区分组，在地图上拆项目</h3>
       <p>在侧栏拖动工作区完成归组和排序，用地图节点组织想法、任务和文档。每张地图各自记住网格、星空或山海背景。</p>
-      <a href="../mindmap-editing.md">地图操作</a> · <a href="../materials.md">关联材料</a>
+      <a href="../draftway-principles.md">产品原则与工作流</a> · <a href="../mindmap-editing.md">地图操作</a> · <a href="../materials.md">关联材料</a>
     </td>
     <td width="57%">
       <a href="project-map.webp"><img src="project-map.webp" alt="星空背景下的 Atlas 项目地图及其计划和发布分支"></a>
@@ -45,7 +45,7 @@
   <tr>
     <td width="43%" valign="middle">
       <h3>把做完的东西留下来</h3>
-      <p>在节点的「素材区」查看关联会话中可用的文件和链接，将有用的条目加入「产出区」。在成果卡片上点「保留到地图」会生成产物节点。有正文的产物和文档节点、工作区随记会进入个人知识库。</p>
+      <p>在节点的「素材区」查看关联会话中可用的文件和链接，将有用的条目加入「产出区」。在会话里保留整条回复或选段，可以从产物回到原消息，也可以直接创建下一步。有正文的产物和文档节点、工作区随记会进入个人知识库。</p>
       <a href="../personal-knowledge.md">个人知识库</a>
     </td>
     <td width="57%">

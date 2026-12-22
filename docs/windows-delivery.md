@@ -4,11 +4,13 @@
 
 ```powershell
 npm ci
-npm run desktop:next:build
-.\src-tauri\target\debug\northstar.exe
+npm run desktop:workbench
+.\src-tauri\target\release\northstar.exe
 ```
 
-运行 `npm run desktop:next:release` 可以生成 NSIS 安装包，默认位于 `src-tauri/target/release/bundle/nsis/`。上述预览构建使用应用标识 `com.northstar.workbench.preview`，数据保存在当前 Windows 用户的应用数据目录，和原版 `com.northstar.workbench` 分开。浏览器预览也有独立的数据存储。
+`desktop:workbench` 构建打开 `next.html` 的日常桌面版，使用应用标识 `com.northstar.workbench`。自定义 `CARGO_TARGET_DIR` 时，在该目录的 `release` 子目录中运行 `northstar.exe`。
+
+需要独立数据目录时，可运行 `npm run desktop:next:build` 构建预览版，默认输出为 `src-tauri/target/debug/northstar.exe`。运行 `npm run desktop:next:release` 可以生成 NSIS 预览安装包，默认位于 `src-tauri/target/release/bundle/nsis/`。预览版使用应用标识 `com.northstar.workbench.preview`。浏览器预览也有独立的数据存储。
 
 ## 核心组件
 
@@ -26,7 +28,7 @@ npm run desktop:next:build
 
 新配置从一个空白中心开始。已有地图和原型数据保留，原版业务入口继续使用原业务记录。浏览器里的 Agent 是明确标注的模拟；真实执行在 Windows 版中使用本机执行器。
 
-Claude Code 默认检测 WSL 发行版，在 WSL 中找不到时再检测 Windows 安装。要使用特定发行版，可在启动 Draftway 前把环境变量 `NORTHSTAR_CLAUDE_WSL_DISTRO` 设为 `wsl -l -q` 显示的发行版名称。
+安装执行器后，可以在「接入与设置」点「重新检测」。Claude Code 默认检测 WSL 发行版，在 WSL 中找不到时再检测 Windows 安装。要使用特定发行版，可在启动 Draftway 前把环境变量 `NORTHSTAR_CLAUDE_WSL_DISTRO` 设为 `wsl -l -q` 显示的发行版名称。
 
 Claude Code 会话可在输入框下方切换授权模式，默认使用「手动授权」。「自动批准编辑」可减少工作目录内常规文件操作的审批，「自动审核」由 Claude 审核工具操作，可用性取决于模型和账号，「计划模式」用于先查看工作区和制定计划。选项按会话保存，运行中切换会作用于后续工具调用，已弹出的请求仍需处理。
 

@@ -1,0 +1,38 @@
+.graph-view.workspace-graph .graph-node[data-node-status="completed"]:not(.selected) {
+  border-color: color-mix(in srgb, var(--app-success) 40%, var(--app-divider));
+  background: color-mix(in srgb, var(--app-success-bg) 70%, var(--app-panel));
+}
+.workspace-graph [data-node-status="completed"] .map-node-heading { padding-inline-end: 18px; }
+.graph-view.workspace-graph [data-node-status="completed"] .graph-node-completion { color: var(--app-success); }
+.map-node-completed {
+  position: absolute;
+  inset-inline-end: 11px;
+  top: 50%;
+  transform: translateY(-50%);
+  display: grid;
+  place-items: center;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  background: var(--app-success-bg);
+  color: var(--app-success);
+}
+.node-detail-summary { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; margin-bottom: 5px; }
+.node-detail-completed {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 2px 5px;
+  border-radius: 4px;
+  background: var(--app-success-bg);
+  color: var(--app-success);
+  font-size: 11px;
+}
+.node-detail-summary .text-button.node-completion-action {
+  margin-inline-start: auto;
+  min-height: 25px;
+  padding: 3px 6px;
+  font-size: 11px;
+}
+.node-completion-action:hover { background: var(--app-hover); }
+.node-completion-icon { flex-shrink: 0; color: var(--app-success); }
