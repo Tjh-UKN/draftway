@@ -1,5 +1,5 @@
-const assert=require('node:assert/strict');const path=require('node:path');const fs=require('node:fs');
-let playwright;try{playwright=require('playwright');}catch{playwright=require(require.resolve('playwright',{paths:[path.join(process.env.USERPROFILE,'.cache/codex-runtimes/codex-primary-runtime/dependencies/node')]}));}
+const assert=require('node:assert/strict');const fs=require('node:fs');
+const playwright = require('playwright');
 (async()=>{
  const browser=await playwright.chromium.launch({headless:true,channel:'msedge'});
  try{
@@ -32,23 +32,38 @@ let playwright;try{playwright=require('playwright');}catch{playwright=require(re
   const active=stored=>stored.workspaces.find(board=>board.id===stored.activeId);
   await page.addInitScript(()=>{window.__openedLinks=[];window.open=(url,target,features)=>{window.__openedLinks.push({url,target,features});return null;};});
   await page.goto(process.env.NORTHSTAR_URL||'http://127.0.0.1:1420/');await saved();
+  assert.equal((await layout()).workspaces.length,1);
   assert.equal(await page.locator('.workspace-launcher').count(),3);assert.equal(await page.locator('.widget-body').count(),0);
   await open('事项备忘');await widget('事项备忘').getByText('写下今天最重要的一件事',{exact:true}).waitFor();await page.keyboard.press('Escape');assert.equal(await page.locator('.widget-body').count(),0);
   await page.getByRole('button',{name:'管理工作区',exact:true}).click();await dialog().getByLabel('工作区类型',{exact:true}).selectOption('web');await dialog().getByLabel('网页地址',{exact:true}).fill('https://example.test/tool');await dialog().getByRole('button',{name:'保存工作区名称',exact:true}).click();await saved();
   assert.equal(active(await layout()).widgets.length,3);await page.getByLabel('网页工作区',{exact:true}).waitFor();
   await page.getByRole('button',{name:'管理工作区',exact:true}).click();await dialog().getByLabel('工作区类型',{exact:true}).selectOption('components');await dialog().getByRole('button',{name:'保存工作区名称',exact:true}).click();await saved();assert.equal(await page.locator('.workspace-launcher').count(),3);
-  await page.getByRole('tab',{name:/^我的工作区/}).focus();await page.keyboard.press('ArrowRight');await saved();assert.deepEqual(await page.evaluate(()=>window.__openedLinks),[]);
-  await page.getByRole('tab',{name:/^自动 PR 检视看板/}).click();await saved();
-  assert.equal(await page.locator('iframe').count(),0);await page.getByLabel('网页工作区',{exact:true}).waitFor();
-  assert.deepEqual(await page.evaluate(()=>window.__openedLinks),[{url:'http://127.0.0.1:8765/',target:'_blank',features:'noopener,noreferrer'}]);
-  await page.reload();await page.getByLabel('网页工作区',{exact:true}).waitFor();assert.deepEqual(await page.evaluate(()=>window.__openedLinks),[]);
-  await page.getByRole('button',{name:'打开网页工作区',exact:true}).click();assert.deepEqual(await page.evaluate(()=>window.__openedLinks),[{url:'http://127.0.0.1:8765/',target:'_blank',features:'noopener,noreferrer'}]);
-  await page.getByRole('button',{name:'新建工作区',exact:true}).click();await dialog().getByLabel('工作区类型',{exact:true}).selectOption('web');
-  await dialog().getByLabel('现有工具',{exact:true}).selectOption('http://127.0.0.1:8765/');await dialog().getByLabel('工作区名称',{exact:true}).fill('自定义网页');
-  await dialog().getByLabel('网页地址',{exact:true}).fill('https://example.test/reviews?a=1&b=2');await dialog().getByRole('button',{name:'创建工作区',exact:true}).click();await saved();
-  assert.deepEqual(await page.evaluate(()=>window.__openedLinks.at(-1)),{url:'https://example.test/reviews?a=1&b=2',target:'_blank',features:'noopener,noreferrer'});
-  assert.equal(active(await layout()).url,'https://example.test/reviews?a=1&b=2');
-  await page.getByRole('tab',{name:/^我的工作区/}).click();await saved();
+  const webUrl = 'https://example.test/reviews?a=1&b=2';
+  const openedLink = {url:webUrl,target:'_blank',features:'noopener,noreferrer'};
+  const homeTab = page.getByRole('tab',{name:/^我的工作区/});
+  const webTab = page.getByRole('tab',{name:/^自定义网页/});
+  const openedLinks = () => page.evaluate(() => window.__openedLinks);
+  const webWorkspace = page.getByLabel('网页工作区',{exact:true});
+  await page.getByRole('button',{name:'新建工作区',exact:true}).click();
+  await dialog().getByLabel('工作区类型',{exact:true}).selectOption('web');
+  await dialog().getByLabel('工作区名称',{exact:true}).fill('自定义网页');
+  await dialog().getByLabel('网页地址',{exact:true}).fill(webUrl);
+  await dialog().getByRole('button',{name:'创建工作区',exact:true}).click();
+  await saved();
+  assert.deepEqual(await openedLinks(),[openedLink]);
+  assert.equal(active(await layout()).url,webUrl);
+  await homeTab.click();await saved();
+  await homeTab.focus();await page.keyboard.press('ArrowRight');await saved();
+  await webWorkspace.waitFor();
+  assert.deepEqual(await openedLinks(),[openedLink]);
+  await webTab.click();await saved();
+  assert.deepEqual(await openedLinks(),[openedLink,openedLink]);
+  assert.equal(await page.locator('iframe').count(),0);
+  await page.reload();await webWorkspace.waitFor();
+  assert.deepEqual(await openedLinks(),[]);
+  await page.getByRole('button',{name:'打开网页工作区',exact:true}).click();
+  assert.deepEqual(await openedLinks(),[openedLink]);
+  await homeTab.click();await saved();
   await page.getByRole('button',{name:'新建工作区',exact:true}).click();await dialog().getByLabel('工作区名称',{exact:true}).fill('验证工作区');await dialog().getByRole('button',{name:'创建工作区',exact:true}).click();await saved();
   await add('事项备忘');await add('知识笔记');await settings('事项备忘',form=>form.getByLabel('组件名称',{exact:true}).fill('未完成任务'));await add('事项备忘');
   await settings('事项备忘',async form=>{await form.getByLabel('组件名称',{exact:true}).fill('已完成任务');await form.getByLabel('任务范围',{exact:true}).selectOption('done');});

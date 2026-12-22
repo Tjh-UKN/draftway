@@ -1,5 +1,5 @@
 const path=require('node:path');const fs=require('node:fs');const assert=require('node:assert/strict');
-let playwright;try{playwright=require('playwright');}catch{playwright=require(require.resolve('playwright',{paths:[path.join(process.env.USERPROFILE,'.cache/codex-runtimes/codex-primary-runtime/dependencies/node')]}));}
+const playwright = require('playwright');
 const base=process.env.NORTHSTAR_URL||'http://127.0.0.1:1420/';
 (async()=>{
  const browser=await playwright.chromium.launch({headless:true,channel:'msedge'});const context=await browser.newContext({viewport:{width:1440,height:1000},acceptDownloads:true});

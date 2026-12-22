@@ -60,8 +60,8 @@ mod tests {
     #[test]
     fn ignores_unrelated_or_malformed_process_markers_and_uses_only_first_owner() {
         let tracker = GroupTracker::new(None);
-        for line in ["hello", "__NORTHSTAR_PROCESS__:Ubuntu:tjh:-1", "__NORTHSTAR_PROCESS__:Ubuntu:tjh:1", "__NORTHSTAR_PROCESS__:Ubuntu:tjh:1;bad"] {tracker.observe(line);}
+        for line in ["hello", "__NORTHSTAR_PROCESS__:Ubuntu:developer:-1", "__NORTHSTAR_PROCESS__:Ubuntu:developer:1", "__NORTHSTAR_PROCESS__:Ubuntu:developer:1;bad"] {tracker.observe(line);}
         assert!(tracker.inner.process.lock().unwrap().is_none());
-        tracker.observe("__NORTHSTAR_PROCESS__:Ubuntu:tjh:123"); tracker.observe("__NORTHSTAR_PROCESS__:Ubuntu:tjh:456"); assert_eq!(tracker.inner.process.lock().unwrap().as_ref().unwrap().2,123);
+        tracker.observe("__NORTHSTAR_PROCESS__:Ubuntu:developer:123"); tracker.observe("__NORTHSTAR_PROCESS__:Ubuntu:developer:456"); assert_eq!(tracker.inner.process.lock().unwrap().as_ref().unwrap().2,123);
     }
 }

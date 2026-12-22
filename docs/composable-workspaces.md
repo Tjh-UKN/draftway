@@ -35,7 +35,7 @@
 
 ## 接入声明
 
-在「自定工作区」导入 `northstar.integration/1` JSON。示例见 [PR 看板声明](../examples/integrations/pr-review.json)。导入后从「＋ → 业务组件 → 接入工具」打开。Windows 版使用隔离的 WebView2；远程页面没有 Draftway 命令权限。
+在「自定工作区」导入 `northstar.integration/1` JSON。示例见 [PR 看板声明](../examples/integrations/pr-review.json)。导入前将 `entry` 换成你自己的网页地址。导入后从「＋ → 业务组件 → 接入工具」打开。Windows 版使用隔离的 WebView2；远程页面没有 Draftway 命令权限。
 
 第一版声明式接入只启用网页入口。声明中的未知能力会保留，不能因此取得运行命令、文件读取或启动/取消检视的权限。本机检视状态观察、Obsidian 材料和 Agent 会话使用已实现并验证过的宿主适配器，分别在相应界面配置。
 

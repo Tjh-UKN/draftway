@@ -16,7 +16,7 @@ pub struct Snapshot {
 pub fn local_url(value: &str) -> Result<String> {
     let mut url = Url::parse(value.trim()).map_err(|_| "请输入本机检视服务的 HTTP 地址")?;
     let local = match url.host() {Some(url::Host::Domain("localhost")) => true, Some(url::Host::Ipv4(ip)) => IpAddr::V4(ip).is_loopback(), Some(url::Host::Ipv6(ip)) => IpAddr::V6(ip).is_loopback(), _ => false};
-    if url.scheme() != "http" || !url.username().is_empty() || url.password().is_some() || url.query().is_some() || url.fragment().is_some() || !local || url.path() != "/" {return Err("此适配器仅连接本机 HTTP 检视服务，例如 http://127.0.0.1:8765/".into());}
+    if url.scheme() != "http" || !url.username().is_empty() || url.password().is_some() || url.query().is_some() || url.fragment().is_some() || !local || url.path() != "/" {return Err("此适配器仅连接本机 HTTP 检视服务，例如 http://localhost:8080/".into());}
     url.set_path("/"); Ok(url.to_string())
 }
 pub fn report_file(value: &str) -> bool {value.starts_with("round-") && value.ends_with(".json") && value.len() <= 240 && !value.contains("..") && value.bytes().all(|b| b.is_ascii_alphanumeric() || [b'-', b'_', b'.'].contains(&b))}
@@ -55,9 +55,10 @@ mod tests {
     use super::*;
     use serde_json::json;
     #[test]
-    #[ignore = "requires the user's running local review service; GET requests only"]
+    #[ignore = "requires NORTHSTAR_REVIEW_URL for a running local review service; GET requests only"]
     fn live_local_service_status_and_report_are_compatible() {
-        let base=std::env::var("NORTHSTAR_REVIEW_URL").unwrap_or("http://127.0.0.1:8765/".into());let client=client().unwrap();
+        let base = std::env::var("NORTHSTAR_REVIEW_URL").expect("Set NORTHSTAR_REVIEW_URL to a running local review service");
+        let client = client().unwrap();
         let status=get(&client,&base,"api/status").unwrap();let reports=get(&client,&base,"api/reports").unwrap();let snapshot=parse("live-probe",&base,&status,&reports).unwrap();assert!(snapshot.connected);
         if let Some(report)=snapshot.reports.first() {let result=get(&client,&base,&format!("api/reports/{}",report.file)).unwrap();assert!(result["pulls"].is_array());}
         let mut baseline=HashMap::new();assert!(terminal_changes(&mut baseline,&snapshot.reports,true).is_empty());
@@ -66,7 +67,7 @@ mod tests {
     fn stopped_scheduler_is_not_a_completed_review_and_stage_reports_stay_running() {
         let status = json!({"repository":"example/repo","runtime":{"running":false,"active_prs":{},"paused":true}});
         let reports = json!({"reports":[{"file":"round-one-stage.json","round_status":"completed","prs":[1]},{"file":"round-two.json","round_status":"in_progress","pending_count":2}]});
-        let result = parse("w", "http://localhost:8765/", &status, &reports).unwrap(); assert!(result.paused); assert!(result.reports.iter().all(|r| r.state == "running"));
+        let result = parse("w", "http://localhost:8080/", &status, &reports).unwrap(); assert!(result.paused); assert!(result.reports.iter().all(|r| r.state == "running"));
     }
     #[test]
     fn historical_baseline_and_repeated_reports_do_not_generate_notifications() {
@@ -77,7 +78,7 @@ mod tests {
     fn only_explicit_terminal_outcomes_are_success_and_paths_stay_local() {
         let status = json!({"repository":"r","runtime":{"active_prs":{"1":"queued","2":"reviewing"}}});
         let reports = json!({"reports":[{"file":"round-a.json","round_status":"completed"},{"file":"round-b.json","round_status":"failed"},{"file":"round-c.json"}]});
-        let snapshot = parse("w","http://127.0.0.1:8765/",&status,&reports).unwrap(); assert_eq!(snapshot.running_count,2); assert_eq!(snapshot.reports.iter().map(|r|r.state.as_str()).collect::<Vec<_>>(),vec!["succeeded","failed","unknown"]);
+        let snapshot = parse("w","http://127.0.0.1:8080/",&status,&reports).unwrap(); assert_eq!(snapshot.running_count,2); assert_eq!(snapshot.reports.iter().map(|r|r.state.as_str()).collect::<Vec<_>>(),vec!["succeeded","failed","unknown"]);
         for url in ["https://example.com/","http://169.254.169.254/","http://user:pass@localhost/","http://localhost/?token=private"] {assert!(local_url(url).is_err());}
         for file in ["../secret","round-../../x.json","round-a.json/extra"] {assert!(!report_file(file));}
     }

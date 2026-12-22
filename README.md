@@ -80,7 +80,7 @@ npm run desktop:next:build
 .\src-tauri\target\debug\northstar.exe
 ```
 
-Draftway uses the agent tools and credentials you have already set up locally. Run `npm run desktop:next:release` to build the Windows installer. [Windows delivery and verification](docs/windows-delivery.md)
+Draftway uses the agent tools and credentials you have set up locally. Run `npm run desktop:next:release` to build the Windows preview installer. The preview stores data separately from the classic desktop build. [Windows build and verification](docs/windows-delivery.md)
 
 ## Your workspace data
 

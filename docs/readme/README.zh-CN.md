@@ -80,7 +80,7 @@ npm run desktop:next:build
 .\src-tauri\target\debug\northstar.exe
 ```
 
-Draftway 使用本机已配置的 Agent 和登录凭据。运行 `npm run desktop:next:release` 可生成 Windows 安装包。[Windows 交付与验证](../windows-delivery.md)
+Draftway 使用本机已配置的 Agent 和登录凭据。运行 `npm run desktop:next:release` 可生成 Windows 预览安装包，预览版和原桌面版分别保存数据。[Windows 构建与验证](../windows-delivery.md)
 
 ## 本地数据
 

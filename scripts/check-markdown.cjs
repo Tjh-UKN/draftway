@@ -1,5 +1,5 @@
-const path=require('node:path');const fs=require('node:fs');const assert=require('node:assert/strict');
-let playwright;try{playwright=require('playwright');}catch{playwright=require(require.resolve('playwright',{paths:[path.join(process.env.USERPROFILE,'.cache/codex-runtimes/codex-primary-runtime/dependencies/node')]}));}
+const fs=require('node:fs');const assert=require('node:assert/strict');
+const playwright = require('playwright');
 const source='# Markdown 笔记\n\n**重点**与*强调*，还有 ~~删除线~~。\n\n## 行动清单\n\n- [x] 完成编辑器\n- [ ] 验证桌面预览\n\n> 保留做事的过程。\n\n```ts\nconst ready = true;\nconsole.log(ready);\n```\n\n| 模块 | 状态 |\n| --- | --- |\n| 笔记 | 已完成 |\n\n[文档](https://example.com/docs)\n\n旧文本第一行\n旧文本第二行\n\n脚注示例[^note]\n\n[^note]: 这里是脚注。';
 (async()=>{
  const browser=await playwright.chromium.launch({headless:true,channel:'msedge'});const page=await browser.newPage({viewport:{width:1440,height:1000}});const errors=[];page.on('pageerror',error=>errors.push(error.message));

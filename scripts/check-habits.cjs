@@ -1,5 +1,5 @@
-const path=require('node:path');const fs=require('node:fs');const assert=require('node:assert/strict');
-let playwright;try{playwright=require('playwright');}catch{playwright=require(require.resolve('playwright',{paths:[path.join(process.env.USERPROFILE,'.cache/codex-runtimes/codex-primary-runtime/dependencies/node')]}));}
+const fs=require('node:fs');const assert=require('node:assert/strict');
+const playwright = require('playwright');
 const day=d=>`${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`;
 const shift=n=>{const d=new Date();d.setDate(d.getDate()+n);return day(d);};
 (async()=>{

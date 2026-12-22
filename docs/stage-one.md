@@ -28,13 +28,13 @@
 
 ## Windows 原生预览与验证
 
-`npm run desktop:next:build` 构建独立的 Windows 预览程序；开发时先启动 `npm run dev`，再运行 `npm run desktop:next`。预览配置使用 `com.northstar.workbench.preview`，存储与已安装原版、浏览器预览分别管理；不会自动迁移浏览器中的工作区。当前交付副本位于 `artifacts/native-preview/northstar.exe`，无需安装程序。
+`npm run desktop:next:build` 构建独立的 Windows 预览程序；开发时先启动 `npm run dev`，再运行 `npm run desktop:next`。预览配置使用 `com.northstar.workbench.preview`，存储与已安装原版、浏览器预览分别管理；不会自动迁移浏览器中的工作区。构建后可直接运行 `src-tauri/target/debug/northstar.exe`。
 
 原生实现使用仓库锁定的 Tauri 2.12.1 `unstable` 多 WebView API。坐标按宿主实际像素尺寸换算，跟随分隔线、窗口大小和 DPI；菜单、对话框、通知、拖动时暂时隐藏原生视图，关闭后恢复。网页聚焦时的全局工作区快捷键尚未统一拦截。
 
 宿主权限仅授予主 WebView `main`。网页使用独立浏览器配置目录，不能执行 Draftway 自定义命令；导航限定 HTTP／HTTPS，并拒绝宿主和 IPC 地址。不放宽看板的 `X-Frame-Options` 或 CSP。
 
-`npm run test:native-browser` 启动临时的禁止 iframe 嵌入页面，用原生 API 验证创建、真实历史与后退、隐藏恢复、尺寸换算、访客命令拒绝和关闭释放。设置 `NORTHSTAR_BROWSER_DASHBOARD=http://127.0.0.1:8765/` 可额外加载正在运行的真实 PR 看板。运行结果保存在 `artifacts/native-browser-runtime.json`；本轮 7 项检查通过，真实看板标题为 `PR Review Control`，原响应头仍为 DENY／frame-ancestors none。
+`npm run test:native-browser` 启动临时的禁止 iframe 嵌入页面，用原生 API 验证创建、真实历史与后退、隐藏恢复、尺寸换算、访客命令拒绝和关闭释放。如需验证自己的网页，运行前把 `NORTHSTAR_BROWSER_DASHBOARD` 设为目标地址。运行结果保存在 `artifacts/native-browser-runtime.json`。
 
 Windows GUI 截图工具连续返回 capture timeout，鼠标点测、菜单遮挡和拖放回归尚未完成；上面的原生运行检查不代替 GUI 验证。浏览器分屏骨架已在上一阶段点测，真实 Agent 仍为模拟执行。
 

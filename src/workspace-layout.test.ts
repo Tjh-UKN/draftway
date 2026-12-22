@@ -86,8 +86,9 @@ describe('workspace composition and persistence contract', () => {
 
   it('preserves and clones web workspaces while rejecting executable and credential-bearing URLs', () => {
     const layout = defaultWorkspaceLayout();
-    const web = layout.workspaces.find(board => !!board.url)!;
-    expect(web.url).toBe('http://127.0.0.1:8765/');
+    expect(layout.workspaces.every(board => !board.url)).toBe(true);
+    const web = {id: crypto.randomUUID(), name: '网页工具', url: 'https://example.com/', zoom: 100, widgets: []};
+    layout.workspaces.push(web);
     expect(webWorkspaceUrl(' HTTPS://example.com/reviews?a=1&b=2 ')).toBe('https://example.com/reviews?a=1&b=2');
     const copy = cloneWorkspace(web, '检视工作区');
     expect(copy.url).toBe(web.url); expect(copy.id).not.toBe(web.id);

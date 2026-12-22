@@ -34,7 +34,7 @@ export function seedState(): DesignState {
       node('experience', 'act', '打磨界面与动效', 1, 'event', 20, '留白、层级与节奏。让注意力始终停留在正在做的那件事。'),
     ],
   };
-  const review: Space = {id: 'review', name: '研发检视', intent: '让每一次检视，都有清晰的去向。', symbol: 'code', components: ['web', 'events', 'map'], website: 'http://127.0.0.1:8765/', notes: '', nodes: [node('review-root', null, 'PR 检视', 1, 'root'), node('review-idea', 'review-root', '把注意力留给关键变化', -1), node('review-event', 'review-root', '整理本轮检视结论', 1, 'event', 30, '这是设计示例事件。真实的 PR 与检视报告仍由原看板管理。')]};
+  const review: Space = {id: 'review', name: '研发检视', intent: '让每一次检视，都有清晰的去向。', symbol: 'code', components: ['web', 'events', 'map'], website: '', notes: '', nodes: [node('review-root', null, 'PR 检视', 1, 'root'), node('review-idea', 'review-root', '把注意力留给关键变化', -1), node('review-event', 'review-root', '整理本轮检视结论', 1, 'event', 30, '在此记录检视结论和后续任务。')]};
   const learn: Space = {id: 'learn', name: '学习与认知', intent: '把知道的，慢慢变成自己的。', symbol: 'book', components: ['map', 'notes', 'events'], website: '', notes: '今天，有什么改变了我的理解？\n\n', nodes: [node('learn-root', null, '理解与内化', 1, 'root'), node('learn-read', 'learn-root', '输入', -1), node('learn-note', 'learn-read', '用自己的话重新表达', -1), node('learn-action', 'learn-root', '输出', 1), node('learn-event', 'learn-action', '写下一个新的认识', 1, 'event', 0)]};
   return {version: 2, activeId: design.id, spaces: [design, review, learn]};
 }

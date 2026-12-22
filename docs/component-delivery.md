@@ -14,20 +14,20 @@
 
 ## 阶段记录
 
-- 阶段 1 已推送：[ccddf33](https://github.com/Tjh-UKN/northstar-workbench/commit/ccddf33517518c4cb0a0ca80192650a1bf51e836)。
-- 阶段 2a 已推送：[acee9e2](https://github.com/Tjh-UKN/northstar-workbench/commit/acee9e2b554f06592cd34c74841c2b3d567fd778)。本机 Codex 真实会话、流式消息、授权请求、停止、来源会话恢复和独立 SQLite 日志。真实运行探针已验证实际回复、宿主重启后上下文续接、同一来源线程和运行中断。Claude Code、Pi 在 WSL 已发现。
-- 阶段 2b 已推送：[8da785f](https://github.com/Tjh-UKN/northstar-workbench/commit/8da785fe4edb727e9a5444414d2e182b94a5ed32)。Claude stream-json 与 Pi RPC 适配完成；Pi 已通过真实回复、持久化、重启续聊、来源会话保留和中断 5 项实测。Claude 已启动并返回真实服务错误，现有配置的订阅不可用，尚未通过实际生成回归。协议解析、权限请求、Pi 重试/结束边界及中断注册竞态有 10 项单元检查；Codex 在多后端重构后再次通过 5 项真实生命周期验证。
+- 阶段 1 已推送：[ccddf33](https://github.com/Tjh-UKN/draftway/commit/ccddf33517518c4cb0a0ca80192650a1bf51e836)。
+- 阶段 2a 已推送：[acee9e2](https://github.com/Tjh-UKN/draftway/commit/acee9e2b554f06592cd34c74841c2b3d567fd778)。本机 Codex 真实会话、流式消息、授权请求、停止、来源会话恢复和独立 SQLite 日志。真实运行探针已验证实际回复、宿主重启后上下文续接、同一来源线程和运行中断。Claude Code、Pi 在 WSL 已发现。
+- 阶段 2b 已推送：[8da785f](https://github.com/Tjh-UKN/draftway/commit/8da785fe4edb727e9a5444414d2e182b94a5ed32)。Claude stream-json 与 Pi RPC 适配完成；Pi 已通过真实回复、持久化、重启续聊、来源会话保留和中断 5 项实测。Claude 已启动并返回真实服务错误，现有配置的订阅不可用，尚未通过实际生成回归。协议解析、权限请求、Pi 重试/结束边界及中断注册竞态有 10 项单元检查；Codex 在多后端重构后再次通过 5 项真实生命周期验证。
 
-- 阶段 3a 已推送：[6b3a1fe](https://github.com/Tjh-UKN/northstar-workbench/commit/6b3a1fe6a4508e0f05420700a0f861856651db56)。原生工作区快照、受管进程生命周期和明确取消意图已实现。84 项前端检查、31 项 Rust 检查及 Windows 构建通过；进程托管后 Codex 的 5 项真实生命周期检查通过，Pi 多轮与恢复通过后发现并修复中断归类竞态，专项真实取消检查通过。
-- 阶段 3b 已推送：[78d4bfb](https://github.com/Tjh-UKN/northstar-workbench/commit/78d4bfbea36bfdd55d33d3ebaa340ce6fb6b89e4)。后台通知日志、原生提醒点击路由、本机 Review 观察与只读报告页已实现。86 项前端检查、40 项 Rust 检查通过；真实本机 Review 的状态、列表、报告读取检查通过。流式消息合并为最多每 100ms 发布快照、每秒保存流检查点，状态转换和最终结果立即保存；异常断电可能丢失最后一秒尚未检查点的流片段。系统通知的视觉显示与点击仍待 Windows GUI 回归，通知中心和后台日志始终保留结果。
+- 阶段 3a 已推送：[6b3a1fe](https://github.com/Tjh-UKN/draftway/commit/6b3a1fe6a4508e0f05420700a0f861856651db56)。原生工作区快照、受管进程生命周期和明确取消意图已实现。84 项前端检查、31 项 Rust 检查及 Windows 构建通过；进程托管后 Codex 的 5 项真实生命周期检查通过，Pi 多轮与恢复通过后发现并修复中断归类竞态，专项真实取消检查通过。
+- 阶段 3b 已推送：[78d4bfb](https://github.com/Tjh-UKN/draftway/commit/78d4bfbea36bfdd55d33d3ebaa340ce6fb6b89e4)。后台通知日志、原生提醒点击路由、本机 Review 观察与只读报告页已实现。86 项前端检查、40 项 Rust 检查通过；真实本机 Review 的状态、列表、报告读取检查通过。流式消息合并为最多每 100ms 发布快照、每秒保存流检查点，状态转换和最终结果立即保存；异常断电可能丢失最后一秒尚未检查点的流片段。系统通知的视觉显示与点击仍待 Windows GUI 回归，通知中心和后台日志始终保留结果。
 
-- 阶段 4a 已推送：[51f49a2](https://github.com/Tjh-UKN/northstar-workbench/commit/51f49a2186cff254e3fe6706233ded2416aefe24)。材料目录授权、文件/Obsidian 只读阅读、节点会话上下文快照及真实 Git 文件差异已实现。Codex 实际接收引用材料、重启保留上下文两项实测通过；材料范围、真实 Git 临时仓库和原功能回归检查通过。
+- 阶段 4a 已推送：[51f49a2](https://github.com/Tjh-UKN/draftway/commit/51f49a2186cff254e3fe6706233ded2416aefe24)。材料目录授权、文件/Obsidian 只读阅读、节点会话上下文快照及真实 Git 文件差异已实现。Codex 实际接收引用材料、重启保留上下文两项实测通过；材料范围、真实 Git 临时仓库和原功能回归检查通过。
 
-- 阶段 4b 已推送：[e43b5b4](https://github.com/Tjh-UKN/northstar-workbench/commit/e43b5b4bac3902ace9a36aae92c5684d7c9a51a6)。标准 MCP 工作区工具、来源操作日志、并发合并和内容冲突保留已实现。88 项前端检查、45 项 Rust 检查通过；Codex 与 Pi 分别通过 4 项真实工具链路检查。Claude 实际生成仍受现有订阅限制。
+- 阶段 4b 已推送：[e43b5b4](https://github.com/Tjh-UKN/draftway/commit/e43b5b4bac3902ace9a36aae92c5684d7c9a51a6)。标准 MCP 工作区工具、来源操作日志、并发合并和内容冲突保留已实现。88 项前端检查、45 项 Rust 检查通过；Codex 与 Pi 分别通过 4 项真实工具链路检查。Claude 实际生成仍受现有订阅限制。
 
-- 阶段 5a 已推送：[1d5dec5](https://github.com/Tjh-UKN/northstar-workbench/commit/1d5dec50656b94c2f1066ccede00896a3e1ddcef)。原有业务组件、工作区事件列表、布局模板与声明式网页接入已实现。91 项前端检查通过；原生业务桥接的 3 项实际运行检查通过。浏览器操作验证事项组件、编辑弹窗与跨工作区草稿恢复。
+- 阶段 5a 已推送：[1d5dec5](https://github.com/Tjh-UKN/draftway/commit/1d5dec50656b94c2f1066ccede00896a3e1ddcef)。原有业务组件、工作区事件列表、布局模板与声明式网页接入已实现。91 项前端检查通过；原生业务桥接的 3 项实际运行检查通过。浏览器操作验证事项组件、编辑弹窗与跨工作区草稿恢复。
 
-- 阶段 5b 已推送：[9f7e972](https://github.com/Tjh-UKN/northstar-workbench/commit/9f7e9721d450dc945c12ec28294f1658affe4ff2)。完整会话与默认工作目录备份、跨目录恢复、恢复前写入隔离、自动重开和中断恢复保护已实现。94 项前端检查、52 项 Rust 检查通过；Pi 的 4 项真实备份恢复检查及 Windows 恢复/重开/MCP 管道的 6 项运行检查通过。
+- 阶段 5b 已推送：[9f7e972](https://github.com/Tjh-UKN/draftway/commit/9f7e9721d450dc945c12ec28294f1658affe4ff2)。完整会话与默认工作目录备份、跨目录恢复、恢复前写入隔离、自动重开和中断恢复保护已实现。94 项前端检查、52 项 Rust 检查通过；Pi 的 4 项真实备份恢复检查及 Windows 恢复/重开/MCP 管道的 6 项运行检查通过。
 
 - 阶段 5c：原生网页焦点与快捷键路由、聊天流式跟随与渲染、Unicode 标题、材料默认目录、恢复只读状态及界面边界已收尾。98 项前端检查、54 项 Rust 检查通过，原生浏览器 7 项、业务桥接 3 项、恢复与 MCP 管道 6 项、Codex 上下文 2 项实测通过。Windows Release 与 NSIS 预览包已构建，原预览已做保护备份并切换到新版；最终核验与使用见 [Windows 交付](windows-delivery.md)。
 

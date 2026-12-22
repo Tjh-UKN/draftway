@@ -39,7 +39,7 @@ Draftway 以事件为主线，把思考、执行、结果和知识放在同一�
 
 ### 注册示例
 
-以下是 Review 适配器的目标声明；保存声明文件本身不会启用这些能力。
+以下是 Review 适配器的目标声明。使用示例时，将 `entry` 换成自己运行的服务地址。保存声明文件本身不会启用这些能力。
 
 ```json
 {
@@ -51,7 +51,7 @@ Draftway 以事件为主线，把思考、执行、结果和知识放在同一�
     {
       "id": "dashboard",
       "kind": "webview",
-      "entry": "http://127.0.0.1:8765/"
+      "entry": "http://localhost:8080/"
     }
   ],
   "capabilities": [
@@ -149,8 +149,6 @@ Obsidian 官方 URI 支持打开库、笔记和定位窗口。插件 API 支持�
 适配器以报告的最终状态判断结果，不能把 `runtime.running = false` 直接解释为检视成功。首次连接不为历史报告批量发提醒。报告列表最多返回 50 条；可靠补读和精确的单任务通知需要补充稳定任务标识与可续读的状态来源。
 
 现有服务有开始检视和全局暂停接口。全局暂停不等同于单任务取消；第一版不声明 `runs.cancel`。检视意见发布继续属于看板自己的用户操作，观察适配器不自动发布。
-
-本地实现依据：`claude-pr-review-automation/src/pr_review_bot/dashboard.py` 中的 `status`、`reports` 与 HTTP 路由；`pipeline.py` 中的报告终态生成；`state.py` 中的任务记录。
 
 ## 与 Orca 的关系
 

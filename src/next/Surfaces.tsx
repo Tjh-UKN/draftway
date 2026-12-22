@@ -23,7 +23,7 @@ function NoteSurface({surface, onSurface}: SurfaceProps) {
 function WebSurface({surface, onSurface}: SurfaceProps) {
   let destination = '';
   try {destination = safeWebUrl(surface.url || '');} catch { /* Keep invalid saved input editable. */ }
-  return <div className="web-surface"><Globe size={30}/><h2>{surface.title}</h2><p>连接你正在使用的网页工具。</p><label className="field">网页地址<input aria-label="网页地址" placeholder="http://127.0.0.1:8765/" value={surface.url || ''} onChange={event => onSurface({...surface, url: event.target.value})}/></label>{destination ? <a className="primary-button" href={destination} target="_blank" rel="noopener noreferrer">打开原页面<ExternalLink size={14}/></a> : <span className="quiet-note">请输入完整的 HTTP / HTTPS 地址</span>}<p className="quiet-note">第一阶段保存入口，在独立页面操作。原页面内嵌和状态同步在接入阶段实现。</p></div>;
+  return <div className="web-surface"><Globe size={30}/><h2>{surface.title}</h2><p>连接你正在使用的网页工具。</p><label className="field">网页地址<input aria-label="网页地址" placeholder="https://example.com/" value={surface.url || ''} onChange={event => onSurface({...surface, url: event.target.value})}/></label>{destination ? <a className="primary-button" href={destination} target="_blank" rel="noopener noreferrer">打开原页面<ExternalLink size={14}/></a> : <span className="quiet-note">请输入完整的 HTTP / HTTPS 地址</span>}<p className="quiet-note">第一阶段保存入口，在独立页面操作。原页面内嵌和状态同步在接入阶段实现。</p></div>;
 }
 function AgentSurface(props: SurfaceProps) {
   const session = props.state.sessions.find(s => s.id === props.surface.resourceId);

@@ -1,5 +1,5 @@
 const path=require('node:path');const fs=require('node:fs');const assert=require('node:assert/strict');const {spawn}=require('node:child_process');const {randomUUID}=require('node:crypto');
-let playwright;try{playwright=require('playwright');}catch{playwright=require(require.resolve('playwright',{paths:[path.join(process.env.USERPROFILE,'.cache/codex-runtimes/codex-primary-runtime/dependencies/node')]}));}
+const playwright = require('playwright');
 const wait=ms=>new Promise(r=>setTimeout(r,ms));
 (async()=>{
  const root=process.cwd();const exe=path.join(root,'src-tauri/target/debug/northstar.exe');

@@ -91,7 +91,7 @@ export function workspaceFrom(space: Space): Workspace {
     title: {map: '思维导图', events: '任务', notes: '笔记', web: '网页工具'}[kind],
     ...(kind === 'notes' ? {text: space.notes} : {}), ...(kind === 'web' ? {url: space.website} : {}),
   }));
-  return {...space, review: space.website === 'http://127.0.0.1:8765/' ? {url: space.website} : null, surfaces, layout: {panes: [{id: 'main', tabs: surfaces.map(s => s.id), activeId: surfaces[0].id}], activePaneId: 'main', ratio: .5}, graph: {selectedId: null, focusId: null, collapsed: [], camera: null}, sessionPanelOpen: false, sessionWindow: defaultSessionWindow(), sessionTabs: {ids: [], activeId: 'workspace', recent: ['workspace']}, dock: initialDock()};
+  return {...space, review: null, surfaces, layout: {panes: [{id: 'main', tabs: surfaces.map(s => s.id), activeId: surfaces[0].id}], activePaneId: 'main', ratio: .5}, graph: {selectedId: null, focusId: null, collapsed: [], camera: null}, sessionPanelOpen: false, sessionWindow: defaultSessionWindow(), sessionTabs: {ids: [], activeId: 'workspace', recent: ['workspace']}, dock: initialDock()};
 }
 export function createWorkspace(name: string, preset: 'blank' | 'project' | 'web') {return workspaceFrom(newSpace(name, preset));}
 export function initialWorkbench(legacy: DesignState = seedState()): WorkbenchState {
@@ -334,7 +334,7 @@ export function parseWorkbench(value: unknown): WorkbenchState {
     const legacySession = space.surfaces?.find(s => s.id === activeTab && s.integrationId === 'session')?.resourceId;
     const window = space.sessionWindow ?? {...defaultSessionWindow(), sessionId: legacySession || null};
     const sessionTabs = space.sessionTabs ?? {ids: window.sessionId ? [window.sessionId] : [], activeId: window.sessionId || 'workspace', recent: window.sessionId ? ['workspace', window.sessionId] : ['workspace']};
-    return {...space, review: space.review === undefined && space.website === 'http://127.0.0.1:8765/' ? {url: space.website} : space.review ?? null, graph: {...space.graph, ...((raw.version as number) === 1 ? {camera: null} : {})}, sessionPanelOpen: space.sessionPanelOpen ?? false, sessionWindow: window, sessionTabs, dock: migrateMaterialTabs(repairBrowserIds(space.dock ?? initialDock(sessionTabs.ids, sessionTabs.activeId, sessionTabs.recent),browserIds), oldSpaces.find(w=>w.id===space.id)!, space)};
+    return {...space, review: space.review ?? null, graph: {...space.graph, ...((raw.version as number) === 1 ? {camera: null} : {})}, sessionPanelOpen: space.sessionPanelOpen ?? false, sessionWindow: window, sessionTabs, dock: migrateMaterialTabs(repairBrowserIds(space.dock ?? initialDock(sessionTabs.ids, sessionTabs.activeId, sessionTabs.recent),browserIds), oldSpaces.find(w=>w.id===space.id)!, space)};
   })};
   parseState({version: 2, activeId: state.activeId, spaces: state.spaces});
   const unique = (items: {id: string}[]) => items.every(i => i && typeof i.id === 'string' && i.id.length > 0) && new Set(items.map(i => i.id)).size === items.length;

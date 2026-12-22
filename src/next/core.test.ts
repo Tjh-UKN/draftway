@@ -4,6 +4,32 @@ import {sessionAdapter} from './adapters';
 import {seedState} from './model';
 
 describe('workspace shell records and lifecycle', () => {
+  it('starts without a review service and restores an explicitly configured one', () => {
+    const state = initialWorkbench();
+    const reviewWorkspace = state.spaces.find(space => space.id === 'review')!;
+    expect(reviewWorkspace.website).toBe('');
+    expect(state.spaces.every(space => !space.review)).toBe(true);
+    reviewWorkspace.review = {url: 'http://localhost:8080/'};
+    expect(parseWorkbench(JSON.parse(JSON.stringify(state))).spaces.find(space => space.id === 'review')?.review).toEqual(reviewWorkspace.review);
+  });
+
+  it('preserves legacy websites as web tools without enabling review polling', () => {
+    const legacy = seedState();
+    const website = 'http://127.0.0.1:8765/';
+    legacy.spaces.find(space => space.id === 'review')!.website = website;
+    const state = initialWorkbench(legacy);
+    const space = state.spaces.find(space => space.id === 'review')!;
+    expect(space.website).toBe(website);
+    expect(space.surfaces.find(surface => surface.integrationId === 'web')?.url).toBe(website);
+    expect(space.review).toBeNull();
+    delete space.review;
+
+    const restored = parseWorkbench(JSON.parse(JSON.stringify(state))).spaces.find(space => space.id === 'review')!;
+    expect(restored.website).toBe(website);
+    expect(restored.surfaces.find(surface => surface.integrationId === 'web')?.url).toBe(website);
+    expect(restored.review).toBeNull();
+  });
+
   it('migrates the design data without changing node IDs, progress or notes', () => {
     const old = seedState();
     old.spaces[0].notes = 'My existing notes';

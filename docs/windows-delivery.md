@@ -1,6 +1,14 @@
-# Windows 工作区预览交付
+# Windows 构建与运行
 
-此前本地预览交付使用 `artifacts/native-preview/northstar.exe`，安装包为 `artifacts/Northstar-Workspace-Preview-Setup.exe`。预览的应用标识是 `com.northstar.workbench.preview`，与已安装原版的数据目录分开。这些文件来自前期本地交付。当前 Draftway 的构建方式见[项目首页](../README.md)。
+安装 Git、Node.js 20 或更新版本、Rust MSVC 工具链、Visual Studio 的「使用 C++ 的桌面开发」工作负载及 WebView2。在仓库根目录安装依赖并构建。
+
+```powershell
+npm ci
+npm run desktop:next:build
+.\src-tauri\target\debug\northstar.exe
+```
+
+运行 `npm run desktop:next:release` 可以生成 NSIS 安装包，默认位于 `src-tauri/target/release/bundle/nsis/`。上述预览构建使用应用标识 `com.northstar.workbench.preview`，数据保存在当前 Windows 用户的应用数据目录，和原版 `com.northstar.workbench` 分开。浏览器预览也有独立的数据存储。
 
 ## 核心组件
 

@@ -2,12 +2,12 @@ import {describe,it,expect} from 'vitest';
 import {renderToStaticMarkup} from 'react-dom/server';
 import MarkdownView from './MarkdownView';
 import {localPath,localPathUrl} from './local-paths';
-const path=String.raw`C:\Users\admin\My Reports\PR 检视报告.html`;
+const path=String.raw`C:\Example User\My Reports\PR 检视报告.html`;
 const render=(value:string,enabled=true)=>renderToStaticMarkup(<MarkdownView value={value} onOpenLocalPath={enabled?()=>{}:undefined} codeActions/>);
 describe('local paths in agent replies',()=>{
   it('recognizes drive paths, encoded file URLs and WSL drive mounts without changing spaces or Chinese',()=>{
     expect(localPath(path)).toBe(path);expect(localPath(localPathUrl(path))).toBe(path);
-    expect(localPath('file:///C:/Users/admin/My%20Reports/PR%20%E6%A3%80%E8%A7%86%E6%8A%A5%E5%91%8A.html')).toBe(path);
+    expect(localPath('file:///C:/Example%20User/My%20Reports/PR%20%E6%A3%80%E8%A7%86%E6%8A%A5%E5%91%8A.html')).toBe(path);
     expect(localPath('/mnt/c/reports/report.html')).toBe(String.raw`C:\reports\report.html`);
     for(const value of ['https://example.com/C:/a','javascript:alert(1)','C:relative','report.html','C:\\file.html:stream','file:///C:/a%00.html',localPathUrl(localPathUrl(path))])expect(localPath(value)).toBeNull();
   });

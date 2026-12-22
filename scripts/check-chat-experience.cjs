@@ -1,10 +1,6 @@
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
-const path = require('node:path');
-let playwright;
-try { playwright = require('playwright'); } catch {
-  playwright = require(require.resolve('playwright', {paths: [path.join(process.env.USERPROFILE, '.cache/codex-runtimes/codex-primary-runtime/dependencies/node')]}));
-}
+const playwright = require('playwright');
 
 (async () => {
   const browser = await playwright.chromium.launch({channel: 'msedge', headless: true});

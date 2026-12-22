@@ -7,7 +7,6 @@ import {clampZoom, cloneWorkspace, layoutLimits, moveWidget, parseWorkspaceLayou
 import {createWidget, defaultWorkspaceLayout, findWidget, widgetRegistry} from './widgets';
 import type {WidgetDefinition} from './widgets/types';
 import WidgetWindow from './WidgetWindow';
-import {webWorkspacePresets} from './workspace-presets';
 import './workspaces.css';
 
 class WidgetBoundary extends Component<{children: ReactNode}, {error: boolean}> {
@@ -58,7 +57,6 @@ export default function Workspaces() {
   const [templateId, setTemplateId] = useState('');
   const [workspaceType, setWorkspaceType] = useState<'components'|'web'>('components');
   const [website, setWebsite] = useState('');
-  const [webPreset, setWebPreset] = useState('');
   const [formError, setFormError] = useState('');
   const [openedWebsite, setOpenedWebsite] = useState<string|null>(null);
   const [settingsId, setSettingsId] = useState<string|null>(null);
@@ -160,7 +158,7 @@ export default function Workspaces() {
         const next = layout.workspaces[(index + offset + layout.workspaces.length) % layout.workspaces.length];
         switchWorkspace(next.id, false); document.getElementById(`workspace-tab-${next.id}`)?.focus();
       }}>{board.url ? <Globe size={15}/> : <LayoutGrid size={15}/>}<span className="workspace-tab-name">{board.name}</span><span>{board.url ? '网页' : board.widgets.length}</span></button>)}
-    </div><button className="workspace-add-tab icon-button" aria-label="新建工作区" disabled={layout.workspaces.length >= layoutLimits.workspaces} onClick={() => {setName(''); setTemplateId(''); setWebsite(''); setWebPreset(''); setWorkspaceType('components'); setFormError(''); setDialog('create');}}><Plus size={18}/></button></div>
+    </div><button className="workspace-add-tab icon-button" aria-label="新建工作区" disabled={layout.workspaces.length >= layoutLimits.workspaces} onClick={() => {setName(''); setTemplateId(''); setWebsite(''); setWorkspaceType('components'); setFormError(''); setDialog('create');}}><Plus size={18}/></button></div>
 
     <div className="workspace-heading"><div><div className="eyebrow">属于你的工作方式</div><h1>{active.name}</h1><p>{active.url ? (api.desktop ? '点击工作区标签，在 Edge 中打开现有网页工具。' : '点击工作区标签，在新页面打开现有网页工具。') : '选择一个组件，打开独立的工作界面。'}</p></div>
       <div className="workspace-heading-actions"><button className="button" onClick={() => {setName(active.name); setWebsite(active.url || ''); setWorkspaceType(active.url ? 'web' : 'components'); setFormError(''); setDialog('edit');}}><Pencil size={14}/>管理工作区</button>{active.url ? <button className="button primary" disabled={ctx.busy} onClick={() => activateWebWorkspace(active)}><ArrowUpRight size={15}/>{api.desktop ? '用 Edge 打开' : '打开网页'}</button> : <button className="button primary" disabled={active.widgets.length >= layoutLimits.widgets} onClick={() => setDialog('catalog')}><Plus size={15}/>添加组件</button>}</div>
@@ -217,7 +215,7 @@ export default function Workspaces() {
         <label className="field"><span>{dialog === 'create' ? '工作区名称' : '模板名称'}</span><input data-autofocus required maxLength={60} value={name} onChange={event => setName(event.target.value)}/></label>
         {dialog === 'create' && <><label className="field"><span>工作区类型</span><select aria-label="工作区类型" value={workspaceType} onChange={event => {setWorkspaceType(event.target.value as 'components'|'web'); setTemplateId(''); setFormError('');}}><option value="components">组件工作区</option><option value="web">网页工作区（Edge）</option></select></label>
           <label className="field"><span>起始布局</span><select aria-label="起始布局" value={templateId} onChange={event => {setTemplateId(event.target.value); const template = layout.templates.find(item => item.id === event.target.value); if (template?.url) setWebsite(template.url);}}><option value="">空白工作区</option>{layout.templates.filter(template => !!template.url === (workspaceType === 'web')).map(template => <option key={template.id} value={template.id}>{template.name}</option>)}</select></label>
-          {workspaceType === 'web' && <><label className="field"><span>现有工具</span><select aria-label="现有工具" value={webPreset} onChange={event => {setWebPreset(event.target.value); const preset = webWorkspacePresets.find(item => item.url === event.target.value); if (preset) {setName(preset.name); setWebsite(preset.url);}}}><option value="">自定义网页地址</option>{webWorkspacePresets.map(preset => <option key={preset.url} value={preset.url}>{preset.name}</option>)}</select></label><label className="field"><span>网页地址</span><input required type="url" maxLength={2048} placeholder="http://127.0.0.1:8765/" value={website} onChange={event => {setWebsite(event.target.value); setWebPreset('');}}/></label></>}
+          {workspaceType === 'web' && <label className="field"><span>网页地址</span><input required type="url" maxLength={2048} placeholder="https://example.com/" value={website} onChange={event => setWebsite(event.target.value)}/></label>}
         </>}
         {formError && <p role="alert" className="workspace-save-error">{formError}</p>}
         <div className="modal-footer"><button type="button" className="button" onClick={() => setDialog(null)}>取消</button><button className="button primary" disabled={!name.trim()}>{dialog === 'create' ? '创建工作区' : '保存模板'}</button></div>
