@@ -4,19 +4,20 @@
 
 <p align="center">
   <strong>在本地管理项目地图、AI 会话和笔记。</strong><br>
-  从地图节点发起会话，把有用的回复存成节点，随时回到原消息查看上下文。
+  跨仓库跟进 GitHub 和 GitCode 的 PR 与 Issue，从地图节点发起会话，把回复留在项目里。
 </p>
 
 <p align="center">
   <a href="#快速开始"><strong>快速开始</strong></a> ·
   <a href="#windows-桌面版">Windows</a> ·
+  <a href="#跟进-pr-和-issue">PR 与 Issue</a> ·
   <a href="../../README.md">English</a> ·
   <a href="https://github.com/Tjh-UKN/draftway#start-of-content">★ 点星</a>
 </p>
 
 <p align="center">
-  <a href="workbench.webp"><img src="workbench.webp" width="1120" alt="Atlas 1.0 项目地图与 Codex 会话并排显示，右侧会话里的发布检查清单已保存到左侧 QA sweep 节点下"></a>
-  <br><sub>浏览器预览实拍，展示开发中的新版地图布局。项目和 Codex 会话均为演示数据。</sub>
+  <a href="workbench.webp"><img src="workbench.webp" width="1120" alt="Windows 版左侧显示我的 PR、2 条需处理的 PR 和 Issue 看板，中间是 Atlas 1.0 项目地图，右侧是 Codex 会话"></a>
+  <br><sub>Windows 桌面版界面示例，使用演示数据。图中展示了开发中的新版地图布局。</sub>
 </p>
 
 ## 从地图节点到下一步任务
@@ -53,6 +54,24 @@
 
 下次打开项目，点侧栏的 **继续工作** 或按 **Ctrl+Shift+J**，就能找到上次停留的位置、待办、草稿和最近的产物。[产品原则与工作流](../draftway-principles.md)
 
+## 跟进 PR 和 Issue
+
+Windows 桌面版内置 **我的 PR** 和 **Issue 看板**。在本机配置 GitHub 或 GitCode 凭据后，点侧栏入口即可跨仓库查看。
+
+### 我的 PR
+
+汇总你创建的未关闭 PR。选中一条即可查看 CI 结果、文件差异和合入进展。图中 PR #128 的 Windows 恢复测试失败，点右侧关联的 **Release QA** 会话就能继续排查。[PR 跟踪](../pr-monitor.md)
+
+<a href="my-pr.webp"><img src="my-pr.webp" alt="我的 PR 汇总 GitHub 和 GitCode 的 6 条进行中 PR。右侧显示 #128 的 Windows 恢复测试失败及关联的 Release QA 会话。"></a>
+
+### Issue 看板
+
+点 **与我有关** 查看你创建的和分配给你的 Issue。GitHub 还会显示提及你或你评论过的 Issue。切换到 **多个仓库**，选定仓库后可在同一列表查看它们的 Issue。[Issue 看板与插件](../plugins.md)
+
+<a href="issue-board.webp"><img src="issue-board.webp" alt="Issue 看板汇总 GitHub 和 GitCode 的 6 条 Issue，标明分配给我、我创建的、提及我和我评论过的条目。"></a>
+
+Issue 看板的工作区关联功能正在开发中。打开一条 Issue 后，可在指定工作区新建任务、关联节点或创建带有标题和原帖链接的会话草稿。
+
 ## 快速开始
 
 安装 Git 和 Node.js 20.19.0 或更高版本，克隆仓库并安装依赖。
@@ -83,15 +102,6 @@ npm run desktop:workbench
 在本机安装并配置 Codex、Claude Code 或 Pi，然后在 Draftway 的 **接入与设置** 中点 **重新检测**。会话使用本机执行器配置的服务和凭据。
 
 如需单独安装预览版，运行 `npm run desktop:next:release` 生成安装包。预览版有独立的数据目录。[Windows 构建与配置](../windows-delivery.md)
-
-## 跟进 PR 和 Issue
-
-Windows 版支持 GitHub 和 GitCode。配置好本机平台凭据后，可从侧栏跨仓库查看 PR 和 Issue。
-
-- **我的 PR** 汇总你创建的未关闭 PR。查看 CI 结果和文件差异，关联已有会话或新建会话草稿。[PR 跟踪](../pr-monitor.md)
-- **Issue 看板** 汇总与你有关的 Issue，也可以指定多个仓库。[Issue 看板与插件](../plugins.md)
-
-Issue 看板的工作区关联功能正在开发中。打开一条 Issue 后，可在指定工作区新建任务、关联节点或创建带有标题和原帖链接的会话草稿。
 
 ## 本地数据与备份
 

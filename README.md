@@ -4,19 +4,20 @@
 
 <p align="center">
   <strong>A local workbench for project maps, AI sessions, and notes.</strong><br>
-  Start a conversation from a map node, save the reply as a new node, and jump back to the original message.
+  Track PRs and issues across GitHub and GitCode. Start a session from a map node and save the reply with your project.
 </p>
 
 <p align="center">
   <a href="#quick-start"><strong>Quick start</strong></a> ·
   <a href="#windows-desktop">Windows</a> ·
+  <a href="#github-and-gitcode-on-windows">PRs &amp; Issues</a> ·
   <a href="docs/readme/README.zh-CN.md">简体中文</a> ·
   <a href="https://github.com/Tjh-UKN/draftway#start-of-content">★ Star</a>
 </p>
 
 <p align="center">
-  <a href="docs/readme/workbench.webp"><img src="docs/readme/workbench.webp" width="1120" alt="The Atlas 1.0 project map beside a Codex session. The release checklist from the conversation appears under QA sweep on the map."></a>
-  <br><sub>Browser preview of the map layout in development, with a sample project and a simulated Codex session. The interface is in Simplified Chinese.</sub>
+  <a href="docs/readme/workbench.webp"><img src="docs/readme/workbench.webp" width="1120" alt="The Windows sidebar shows My PRs with two items requiring attention and the Issue board. The Atlas 1.0 map and a Codex session appear side by side."></a>
+  <br><sub>Windows desktop interface in Simplified Chinese, shown with sample data and a map layout in development.</sub>
 </p>
 
 ## From a map node to a follow-up task
@@ -53,6 +54,24 @@ Choose **保留到地图** (Save to map) to keep a reply, or select text and cho
 
 When you return, open **继续工作** (Resume work) in the sidebar or press **Ctrl+Shift+J** to see where you left off, along with pending tasks, drafts, and recent results. [How Draftway works](docs/draftway-principles.md)
 
+## GitHub and GitCode on Windows
+
+**我的 PR** (My PRs) and **Issue 看板** (Issue board) are built into the desktop app. Configure your local GitHub or GitCode credentials, then open either panel from the sidebar.
+
+### My PRs
+
+View your open pull requests across repositories. Select a PR to see its CI checks, file changes, and merge status. In this example, the Windows restore check failed on PR #128. Open the linked **Release QA** session to continue investigating. [PR monitor](docs/pr-monitor.md)
+
+<a href="docs/readme/my-pr.webp"><img src="docs/readme/my-pr.webp" alt="My PRs shows six open pull requests across GitHub and GitCode. PR 128 has a failed Windows restore check and a linked Release QA session."></a>
+
+### Issue board
+
+Choose **与我有关** (Related to me) to see issues you opened or were assigned. On GitHub, this also includes mentions and comments. Choose **多个仓库** (Multiple repositories) to build a list from selected repositories. [Issue board and plugins](docs/plugins.md)
+
+<a href="docs/readme/issue-board.webp"><img src="docs/readme/issue-board.webp" alt="The Issue board shows six issues from GitHub and GitCode, with labels for assignments, mentions, comments, and issues you opened."></a>
+
+Workspace actions are in development. They let you create a task, link a map node, or prepare a session draft with the issue title and link.
+
 ## Quick start
 
 Install Git and Node.js 20.19.0 or later. Clone the repository and install dependencies.
@@ -83,15 +102,6 @@ npm run desktop:workbench
 Install and configure Codex, Claude Code, or Pi on your computer. In Draftway, open **接入与设置** (Connections and settings) and click **重新检测** (Detect again). Sessions use the provider and credentials configured in the local agent.
 
 Run `npm run desktop:next:release` to build a preview installer with its own data directory. [Windows build and setup](docs/windows-delivery.md)
-
-## GitHub and GitCode on Windows
-
-With local platform credentials, use the sidebar to work across repositories.
-
-- **我的 PR** (My PRs) shows your open pull requests, CI results, and file diffs. Link a session to a PR or create a session with a draft. [PR monitor](docs/pr-monitor.md)
-- **Issue 看板** (Issue board) shows issues related to you or from repositories you select. [Issue board and plugins](docs/plugins.md)
-
-The Issue board’s upcoming workspace actions let you create a task, link a map node, or prepare a session draft with the issue title and link.
 
 ## Local data and backups
 
