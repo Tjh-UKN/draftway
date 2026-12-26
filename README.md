@@ -3,90 +3,101 @@
 </h1>
 
 <p align="center">
-  <strong>A local-first project workbench for you and your AI agents.</strong><br>
-  Map a project, start an agent session from a node, and keep the notes and results with the work.
+  <strong>A local workbench for project maps, AI sessions, and notes.</strong><br>
+  Start a conversation from a map node, save the reply as a new node, and jump back to the original message.
 </p>
 
 <p align="center">
-  <a href="#quick-start"><strong>Get started</strong></a> ·
+  <a href="#quick-start"><strong>Quick start</strong></a> ·
   <a href="#windows-desktop">Windows</a> ·
   <a href="docs/readme/README.zh-CN.md">简体中文</a> ·
   <a href="https://github.com/Tjh-UKN/draftway#start-of-content">★ Star</a>
 </p>
 
 <p align="center">
-  <a href="docs/readme/workbench.webp"><img src="docs/readme/workbench.webp" width="1120" alt="Draftway with workspace groups at left, the Atlas map on a mountain-and-sea background, and a Codex session beside it"></a>
-  <br><sub>Browser preview with a sample project and a simulated agent session. The current interface is in Simplified Chinese.</sub>
+  <a href="docs/readme/workbench.webp"><img src="docs/readme/workbench.webp" width="1120" alt="The Atlas 1.0 project map beside a Codex session. The release checklist from the conversation appears under QA sweep on the map."></a>
+  <br><sub>Browser preview of the map layout in development, with a sample project and a simulated Codex session. The interface is in Simplified Chinese.</sub>
 </p>
 
-## What you can do
+## From a map node to a follow-up task
 
-<table>
-  <tr>
-    <td width="43%" valign="middle">
-      <h3>Organize workspaces and map projects</h3>
-      <p>Group workspaces in the sidebar and drag them into place. Use map nodes for ideas, tasks, and documents. Each map remembers its grid, starry sky, or mountain-and-sea background.</p>
-      <a href="docs/mindmap-editing.md">Map controls</a> · <a href="docs/materials.md">Linked materials</a>
-    </td>
-    <td width="57%">
-      <a href="docs/readme/project-map.webp"><img src="docs/readme/project-map.webp" alt="The Atlas project map showing its planning and shipping branches on a starry sky background"></a>
-    </td>
-  </tr>
-  <tr>
-    <td width="43%" valign="middle">
-      <h3>Work beside your agent</h3>
-      <p>Open Codex, Claude Code, or Pi from a map node in the Windows app. Keep the map and conversation side by side, follow agent activity in the conversation, and reopen closed tabs from workspace session history.</p>
-      <a href="docs/windows-delivery.md">Windows capabilities</a>
-    </td>
-    <td width="57%">
-      <a href="docs/readme/agent-session.webp"><img src="docs/readme/agent-session.webp" alt="A simulated Codex conversation linked to the QA sweep node, with a checklist ready to save"></a>
-    </td>
-  </tr>
-  <tr>
-    <td width="43%" valign="middle">
-      <h3>Keep the results</h3>
-      <p>Find available files and links from linked sessions in Materials (素材区), then add selected items to Outputs (产出区). On a result card, choose 保留到地图 to create an artifact node. Artifact and document nodes with text join workspace notes in the searchable personal knowledge library.</p>
-      <a href="docs/personal-knowledge.md">Personal knowledge library</a>
-    </td>
-    <td width="57%">
-      <a href="docs/readme/knowledge-library.webp"><img src="docs/readme/knowledge-library.webp" alt="The knowledge library showing documents and a retained release checklist grouped by source workspace"></a>
-    </td>
-  </tr>
-</table>
+### Map the project
+
+Group workspaces in the sidebar and drag nodes to organize tasks, ideas, and documents. Press **Ctrl+K** to search node titles and text. [Map controls](docs/mindmap-editing.md) · [Linked materials](docs/materials.md)
+
+<details>
+  <summary>See the Atlas 1.0 project map</summary>
+  <p>Plan, Test, and Ship each have their own branch. The release checklist sits under QA sweep in the Test branch.</p>
+  <a href="docs/readme/project-map.webp"><img src="docs/readme/project-map.webp" alt="The Atlas 1.0 map with a saved checklist under QA sweep"></a>
+</details>
+
+### Work with an agent
+
+On Windows, start Codex, Claude Code, or Pi from a node. Keep the map and chat side by side. Choose **并行** (Parallel) to split a task across sessions. Open **Agent 总览** (Agent overview) to see which sessions need your input. [Sessions and parallel tasks](docs/conversation-workbench.md)
+
+<details>
+  <summary>See the Codex session linked to QA sweep</summary>
+  <p>In this simulated session, Codex lists three checks for the Atlas release. The button below the reply opens the checklist on the map.</p>
+  <a href="docs/readme/agent-session.webp"><img src="docs/readme/agent-session.webp" alt="A simulated Codex session with a release checklist and the button to view it on the map"></a>
+</details>
+
+### Save the result and continue
+
+Choose **保留到地图** (Save to map) to keep a reply, or select text and choose **保留选段** (Save selection). From the new node, return to the original message or create a follow-up task. Search saved results, documents, and notes across workspaces. [Personal knowledge library](docs/personal-knowledge.md)
+
+<details>
+  <summary>See the checklist in the knowledge library</summary>
+  <p>A search for “Release” finds the checklist alongside the release notes and scope document.</p>
+  <a href="docs/readme/knowledge-library.webp"><img src="docs/readme/knowledge-library.webp" alt="Search results for Release under Atlas 1.0 in the personal knowledge library"></a>
+</details>
+
+When you return, open **继续工作** (Resume work) in the sidebar or press **Ctrl+Shift+J** to see where you left off, along with pending tasks, drafts, and recent results. [How Draftway works](docs/draftway-principles.md)
 
 ## Quick start
 
-Clone the repository with Git and install dependencies with Node.js 20 or later.
+Install Git and Node.js 20.19.0 or later. Clone the repository and install dependencies.
 
 ```sh
 git clone https://github.com/Tjh-UKN/draftway.git
 cd draftway
 npm ci
-npm run dev
 ```
 
-Open [the local browser preview](http://127.0.0.1:1420/next.html). It stores its own data and uses simulated agents.
+### Browser preview
 
-1. Click **+** next to **搜索** (Search) and choose **新建工作区** to create a workspace or **新建分组** to create a group. Drag a workspace into a group to organize it.
-2. Point at a map node and click its **+** to add a child. Use **背景** in the map toolbar to choose **网格** (Grid), **星空** (Starry sky), or **山海** (Mountains and sea).
-3. Click the node's info button (**查看节点详情**) and choose **新建会话** to start a conversation linked to that node.
+Run `npm run dev` and open [http://127.0.0.1:1420/next.html](http://127.0.0.1:1420/next.html). The preview uses separate browser storage and simulated agents, so you can try the workflow without an agent account.
+
+1. Click **+** next to **搜索** (Search), choose **新建工作区** (New workspace), enter a name, and click **创建工作区** (Create workspace).
+2. Hover over the center node and click **+**. Name the child node `QA sweep` and press **Enter**.
+3. Click the node’s info button (**查看节点详情**), choose **新建会话** (New session), and select an agent. Send a message, then hover over the reply and click **保留到地图** (Save to map).
 
 ### Windows desktop
 
-Install the Rust MSVC toolchain, Visual Studio's **Desktop development with C++** workload, and WebView2. Then build and launch from the same checkout.
+Install the Rust MSVC toolchain, Visual Studio’s **Desktop development with C++** workload, and WebView2. From the repository root, build and launch the desktop workbench.
 
 ```powershell
-npm run desktop:next:build
-.\src-tauri\target\debug\northstar.exe
+npm run desktop:workbench
+.\src-tauri\target\release\northstar.exe
 ```
 
-Draftway uses the agent tools and credentials you have set up locally. Run `npm run desktop:next:release` to build the Windows preview installer. The preview stores data separately from the classic desktop build. [Windows build and verification](docs/windows-delivery.md)
+Install and configure Codex, Claude Code, or Pi on your computer. In Draftway, open **接入与设置** (Connections and settings) and click **重新检测** (Detect again). Sessions use the provider and credentials configured in the local agent.
 
-## Your workspace data
+Run `npm run desktop:next:release` to build a preview installer with its own data directory. [Windows build and setup](docs/windows-delivery.md)
 
-The desktop app stores workspace state and session history locally in SQLite. You can export and restore full backups from settings. Agent requests use the provider and credentials configured in your local agent tool. [Backup and recovery](docs/backup-recovery.md)
+## GitHub and GitCode on Windows
+
+With local platform credentials, use the sidebar to work across repositories.
+
+- **我的 PR** (My PRs) shows your open pull requests, CI results, and file diffs. Link a session to a PR or create a session with a draft. [PR monitor](docs/pr-monitor.md)
+- **Issue 看板** (Issue board) shows issues related to you or from repositories you select. [Issue board and plugins](docs/plugins.md)
+
+The Issue board’s upcoming workspace actions let you create a task, link a map node, or prepare a session draft with the issue title and link.
+
+## Local data and backups
+
+The desktop app stores workspaces and session history in local SQLite databases. Click **+** beside the pane tabs and choose **业务组件 → 数据与设置** (Business components → Data and settings) to export or restore a ZIP backup. Back up external project folders and Obsidian vaults separately. [Backup and recovery](docs/backup-recovery.md)
 
 ## More
 
-- [Workspace tools for agents (MCP)](docs/workspace-tools.md) · [Plugins](docs/plugins.md) · [Classic workbench guide](docs/classic-workbench.md)
+- [Workspace tools for agents (MCP)](docs/workspace-tools.md) · [Classic workbench guide](docs/classic-workbench.md)
 - [Report a bug or request a feature](https://github.com/Tjh-UKN/draftway/issues)

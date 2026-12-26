@@ -3,8 +3,8 @@
 </h1>
 
 <p align="center">
-  <strong>把项目地图、笔记和 AI 会话放在同一个本地工作台。</strong><br>
-  从地图节点发起会话，在分屏里继续工作，把有用的结果留回项目。
+  <strong>在本地管理项目地图、AI 会话和笔记。</strong><br>
+  从地图节点发起会话，把有用的回复存成节点，随时回到原消息查看上下文。
 </p>
 
 <p align="center">
@@ -15,78 +15,89 @@
 </p>
 
 <p align="center">
-  <a href="workbench.webp"><img src="workbench.webp" width="1120" alt="Draftway 左侧是工作区分组，中间是山海背景下的 Atlas 项目地图，右侧是关联节点的 Codex 会话"></a>
-  <br><sub>浏览器预览实拍，项目与会话为演示数据。</sub>
+  <a href="workbench.webp"><img src="workbench.webp" width="1120" alt="Atlas 1.0 项目地图与 Codex 会话并排显示，右侧会话里的发布检查清单已保存到左侧 QA sweep 节点下"></a>
+  <br><sub>浏览器预览实拍，展示开发中的新版地图布局。项目和 Codex 会话均为演示数据。</sub>
 </p>
 
-## 你可以用它做什么
+## 从地图节点到下一步任务
 
-<table>
-  <tr>
-    <td width="43%" valign="middle">
-      <h3>给工作区分组，在地图上拆项目</h3>
-      <p>在侧栏拖动工作区完成归组和排序，用地图节点组织想法、任务和文档。每张地图各自记住网格、星空或山海背景。</p>
-      <a href="../draftway-principles.md">产品原则与工作流</a> · <a href="../mindmap-editing.md">地图操作</a> · <a href="../materials.md">关联材料</a>
-    </td>
-    <td width="57%">
-      <a href="project-map.webp"><img src="project-map.webp" alt="星空背景下的 Atlas 项目地图及其计划和发布分支"></a>
-    </td>
-  </tr>
-  <tr>
-    <td width="43%" valign="middle">
-      <h3>让会话跟着项目走</h3>
-      <p>在 Windows 版中，从节点启动 Codex、Claude Code 或 Pi。分屏并排查看地图与会话，在会话里跟进执行活动，也能从工作区的会话记录中重新打开已关闭的页签。</p>
-      <a href="../windows-delivery.md">Windows 功能</a>
-    </td>
-    <td width="57%">
-      <a href="agent-session.webp"><img src="agent-session.webp" alt="关联 QA 节点的 Codex 模拟会话，检查清单可以保留到地图"></a>
-    </td>
-  </tr>
-  <tr>
-    <td width="43%" valign="middle">
-      <h3>把做完的东西留下来</h3>
-      <p>在节点的「素材区」查看关联会话中可用的文件和链接，将有用的条目加入「产出区」。在会话里保留整条回复或选段，可以从产物回到原消息，也可以直接创建下一步。有正文的产物和文档节点、工作区随记会进入个人知识库。</p>
-      <a href="../personal-knowledge.md">个人知识库</a>
-    </td>
-    <td width="57%">
-      <a href="knowledge-library.webp"><img src="knowledge-library.webp" alt="个人知识库按来源工作区展示文档和已留存的发布检查清单"></a>
-    </td>
-  </tr>
-</table>
+### 在地图上拆解项目
+
+在侧栏给工作区分组，用地图节点组织想法、任务和文档。拖动节点调整层级，按 **Ctrl+K** 搜索节点标题和正文。[地图操作](../mindmap-editing.md) · [关联材料](../materials.md)
+
+<details>
+  <summary>查看 Atlas 1.0 项目地图</summary>
+  <p>项目分为计划、测试和发布三个分支。测试分支的 QA sweep 节点下有一份发布检查清单。</p>
+  <a href="project-map.webp"><img src="project-map.webp" alt="Atlas 1.0 的三个分支和 QA sweep 节点下的发布检查清单"></a>
+</details>
+
+### 从节点发起会话
+
+在 Windows 版中，从节点启动 Codex、Claude Code 或 Pi，分屏查看地图和会话。点 **并行** 让多个会话分工处理同一项任务。在 **Agent 总览** 查看哪些会话在等你回复。[会话与并行任务](../conversation-workbench.md)
+
+<details>
+  <summary>查看 QA sweep 节点关联的 Codex 会话</summary>
+  <p>模拟会话中，Codex 列出发布前要做的三项检查。点回复下方的「查看地图产物」，即可打开地图上的检查清单。</p>
+  <a href="agent-session.webp"><img src="agent-session.webp" alt="Codex 模拟会话中的发布检查清单和查看地图产物按钮"></a>
+</details>
+
+### 保存结果，接着做
+
+在回复下方点 **保留到地图** 保存整条回复，或选中文字后点 **保留选段**。打开新节点，点 **回到原消息** 查看上下文，或点 **创建下一步** 添加子任务。你可以跨工作区搜索产物、文档和笔记。[个人知识库](../personal-knowledge.md)
+
+<details>
+  <summary>在知识库中查找检查清单</summary>
+  <p>搜索 Release，可以找到 Atlas 1.0 的发布检查清单、发布说明和发布范围文档。</p>
+  <a href="knowledge-library.webp"><img src="knowledge-library.webp" alt="个人知识库中 Atlas 1.0 工作区的 Release 搜索结果"></a>
+</details>
+
+下次打开项目，点侧栏的 **继续工作** 或按 **Ctrl+Shift+J**，就能找到上次停留的位置、待办、草稿和最近的产物。[产品原则与工作流](../draftway-principles.md)
 
 ## 快速开始
 
-安装 Git 和 Node.js 20 或更高版本，克隆项目后启动预览。
+安装 Git 和 Node.js 20.19.0 或更高版本，克隆仓库并安装依赖。
 
 ```powershell
 git clone https://github.com/Tjh-UKN/draftway.git
 cd draftway
 npm ci
-npm run dev
 ```
 
-打开[本地浏览器预览](http://127.0.0.1:1420/next.html)。浏览器预览使用独立存储和模拟 Agent。
+### 浏览器预览
 
-1. 点侧栏搜索旁的 **+**，选择 **新建工作区** 或 **新建分组**。拖动工作区即可归组。
-2. 把鼠标移到地图节点上，点 **+** 添加子节点。在地图工具栏点 **背景** 可选 **网格**、**星空** 或 **山海**。
-3. 点节点上的 **查看节点详情**，选择 **新建会话**，把会话关联到这个节点。
+运行 `npm run dev`，打开 [http://127.0.0.1:1420/next.html](http://127.0.0.1:1420/next.html)。预览使用独立的浏览器存储和模拟会话，无需登录 AI 服务。
+
+1. 点侧栏 **搜索** 旁的 **+**，选择 **新建工作区**，填写名称后点 **创建工作区**。
+2. 把鼠标移到中心节点上，点 **+** 添加子节点。输入 `QA sweep`，按 **Enter** 保存。
+3. 点节点上的 **查看节点详情**，在 **新建会话** 里选择一个执行器。发送消息后，把鼠标移到回复上，点 **保留到地图**。
 
 ### Windows 桌面版
 
-安装 Rust MSVC 工具链、Visual Studio 的 **使用 C++ 的桌面开发** 工作负载和 WebView2 后，在同一目录构建并启动。
+安装 Rust MSVC 工具链、Visual Studio 的 **使用 C++ 的桌面开发** 工作负载和 WebView2。在仓库根目录构建并启动桌面版。
 
 ```powershell
-npm run desktop:next:build
-.\src-tauri\target\debug\northstar.exe
+npm run desktop:workbench
+.\src-tauri\target\release\northstar.exe
 ```
 
-Draftway 使用本机已配置的 Agent 和登录凭据。运行 `npm run desktop:next:release` 可生成 Windows 预览安装包，预览版和原桌面版分别保存数据。[Windows 构建与验证](../windows-delivery.md)
+在本机安装并配置 Codex、Claude Code 或 Pi，然后在 Draftway 的 **接入与设置** 中点 **重新检测**。会话使用本机执行器配置的服务和凭据。
 
-## 本地数据
+如需单独安装预览版，运行 `npm run desktop:next:release` 生成安装包。预览版有独立的数据目录。[Windows 构建与配置](../windows-delivery.md)
 
-桌面版将工作区状态与会话历史保存在本机 SQLite，支持在设置中导出与恢复完整备份。Agent 请求使用本机执行器已配置的服务和凭据。[备份与恢复](../backup-recovery.md)
+## 跟进 PR 和 Issue
+
+Windows 版支持 GitHub 和 GitCode。配置好本机平台凭据后，可从侧栏跨仓库查看 PR 和 Issue。
+
+- **我的 PR** 汇总你创建的未关闭 PR。查看 CI 结果和文件差异，关联已有会话或新建会话草稿。[PR 跟踪](../pr-monitor.md)
+- **Issue 看板** 汇总与你有关的 Issue，也可以指定多个仓库。[Issue 看板与插件](../plugins.md)
+
+Issue 看板的工作区关联功能正在开发中。打开一条 Issue 后，可在指定工作区新建任务、关联节点或创建带有标题和原帖链接的会话草稿。
+
+## 本地数据与备份
+
+桌面版把工作区和会话历史保存在本机 SQLite 数据库中。点页签旁的 **+**，选择 **业务组件 → 数据与设置**，可导出或恢复 ZIP 备份。外部项目目录和 Obsidian 库需要另行备份。[备份与恢复](../backup-recovery.md)
 
 ## 更多
 
-- [Agent 工作区工具（MCP）](../workspace-tools.md) · [插件](../plugins.md) · [经典工作台使用手册](../classic-workbench.md)
+- [Agent 工作区工具（MCP）](../workspace-tools.md) · [经典工作台使用手册](../classic-workbench.md)
 - [反馈问题或提功能建议](https://github.com/Tjh-UKN/draftway/issues)
