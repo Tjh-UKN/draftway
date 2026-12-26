@@ -16,7 +16,7 @@
 </p>
 
 <p align="center">
-  <a href="workbench.webp"><img src="workbench.webp" width="1120" alt="Windows 版左侧显示我的 PR、2 条需处理的 PR 和 Issue 看板，中间是 Atlas 1.0 项目地图，右侧是 Codex 会话"></a>
+  <a href="desktop-workbench.webp"><img src="desktop-workbench.webp" width="1120" alt="Windows 版左侧显示我的 PR、2 条需处理的 PR 和 Issue 看板，中间是 Atlas 1.0 项目地图，右侧是 Codex 会话"></a>
   <br><sub>Windows 桌面版界面示例，使用演示数据。图中展示了开发中的新版地图布局。</sub>
 </p>
 

@@ -16,7 +16,7 @@
 </p>
 
 <p align="center">
-  <a href="docs/readme/workbench.webp"><img src="docs/readme/workbench.webp" width="1120" alt="The Windows sidebar shows My PRs with two items requiring attention and the Issue board. The Atlas 1.0 map and a Codex session appear side by side."></a>
+  <a href="docs/readme/desktop-workbench.webp"><img src="docs/readme/desktop-workbench.webp" width="1120" alt="The Windows sidebar shows My PRs with two items requiring attention and the Issue board. The Atlas 1.0 map and a Codex session appear side by side."></a>
   <br><sub>Windows desktop interface in Simplified Chinese, shown with sample data and a map layout in development.</sub>
 </p>
 
