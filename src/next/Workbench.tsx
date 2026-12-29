@@ -11,6 +11,7 @@ import {ParallelTasks} from './ParallelTasks';
 import {nodeActivity} from './node-activity';
 import {retainReply,retainedReply} from './retained-reply';
 import {commonOrigin,replyParent,replyTitle,revealNode} from './map-flow';
+import {createIssueSession, createIssueTask, indexIssueLinks, linkIssueNode} from './issue-work';
 import {NodeLineage,KeepNotice} from './MapLinks';
 import {NodeReferences} from './NodeReferences';
 import {NodeDecisions} from './NodeDecisions';
@@ -54,7 +55,7 @@ import {CompositionSettings} from './CompositionSettings';
 import {CircleDot, GitPullRequest} from 'lucide-react';
 import {MonitorCard,MonitorDialog,useMonitor} from '../plugins/pr-monitor/Monitor';
 import {needsAction,ciLabel,progress,type Pull} from '../plugins/pr-monitor/model';
-import {IssueBoardCard, IssueBoardDialog} from '../plugins/issue-board/IssueBoard';
+import {IssueBoardCard, IssueBoardDialog, type IssueBoardActions} from '../plugins/issue-board/IssueBoard';
 import {PluginManagerDialog} from '../plugins/PluginManager';
 import {boundedText} from './text';
 import {Dialog, Empty, Star} from './ui';
@@ -100,6 +101,8 @@ export default function Workbench() {
     try { return localStorage.getItem(issueBoardPreference) !== '0'; }
     catch { return true; }
   });
+  const issueLinks = useMemo(() => dialog === 'issues' && issueBoardEnabled
+    ? indexIssueLinks(state.spaces, state.sessions) : () => [], [dialog, issueBoardEnabled, state.spaces, state.sessions]);
   const [parallelSource,setParallelSource]=useState<{workspaceId:string;nodeId:string}>();
   const [lastKeep,setLastKeep]=useState<{workspaceId:string;sessionId:string;id:string}>();
   useEffect(()=>{
@@ -185,6 +188,16 @@ export default function Workbench() {
   const knowledge=useKnowledgeCollection(state,persistence.ready&&!persistence.readOnly&&persistence.saved);
   const nativeBrowsers = useNativeBrowserHost(state, change, persistence.ready);
   const agents = useNativeAgents(state, change, persistence.ready,!knowledgeOpen,!persistence.readOnly);
+  const pendingIssueDrafts = useRef(new Set<string>());
+  useEffect(() => {
+    // Create the native session only after its workspace edit has committed.
+    for (const id of pendingIssueDrafts.current) {
+      const session = editor.state.sessions.find(item => item.id === id);
+      if (session?.agentId && agents) agents.create({id, workspaceId: session.workspaceId, nodeId: session.nodeId,
+        backend: session.agentId, title: session.title, cwd: session.cwd});
+    }
+    pendingIssueDrafts.current.clear();
+  }, [agents, editor]);
   const agentRuntime=useMemo(()=>agents?{...agents,readOnly:persistence.readOnly,backends:persistence.readOnly?[]:agents.backends}:null,[agents,persistence.readOnly]);
   const prefetchModels = agents?.prefetchModelOptions;
   const localBackends = agents?.backends;
@@ -388,11 +401,36 @@ export default function Workbench() {
   }
   // Validate immediately so the dialog can keep its form and show a useful error.
   // If a background event lands first, replay on the newer state instead of replacing it.
-  function checkedUpdate(update:(s:WorkbenchState)=>WorkbenchState) {
+  function checkedUpdate(update:(s:WorkbenchState)=>WorkbenchState, workspaceId = space.id) {
     if (!persistence.ready||persistence.readOnly) throw Error('工作区暂时无法写入。');
     const before=current.current, after=update(before);
-    edit(space.id,latest=>latest===before?after:update(latest));
+    edit(workspaceId,latest=>latest===before?after:update(latest));
   }
+  const createTaskFromIssue: IssueBoardActions['createTask'] = (issue, workspaceId) => {
+    const id = crypto.randomUUID();
+    checkedUpdate(snapshot => createIssueTask(snapshot, issue, workspaceId, id).state, workspaceId);
+  };
+  const linkNodeFromIssue: IssueBoardActions['linkNode'] = (issue, workspaceId, nodeId) => {
+    const materialId = crypto.randomUUID();
+    checkedUpdate(snapshot => linkIssueNode(snapshot, issue, workspaceId, nodeId, materialId), workspaceId);
+  };
+  const createDraftFromIssue: IssueBoardActions['createDraft'] = (issue, workspaceId, nodeId, backend) => {
+    if (!agents?.backends.some(item => item.id === backend && item.available)) throw Error('执行器当前不可用，请重新选择。');
+    const id = crypto.randomUUID();
+    const at = Date.now();
+    checkedUpdate(snapshot => createIssueSession(snapshot, issue, workspaceId, nodeId, backend, id, at), workspaceId);
+    pendingIssueDrafts.current.add(id);
+  };
+  const openIssueLink: IssueBoardActions['openLink'] = link => {
+    if (link.kind === 'node') {
+      openReferenceSource(link.workspaceId, link.id);
+      return;
+    }
+    if (!current.current.sessions.some(item => item.workspaceId === link.workspaceId && item.id === link.id)) {
+      throw Error('关联会话已移除。');
+    }
+    openAgent(link.id);
+  };
   function draftFromReference(nodeId:string,refId:string,backend:NonNullable<AgentSession['agentId']>) {
     if (!persistence.ready||persistence.readOnly) throw Error('工作区暂时无法写入。');
     if (agents&&!agents.backends.some(b=>b.available&&b.id===backend)) throw Error('执行器当前不可用，请重新选择。');
@@ -561,7 +599,7 @@ export default function Workbench() {
     const setCompletion = persistence.readOnly ? undefined : (id: string, completed: boolean) =>
       edit(space.id, s => setNodeCompletion(s, space.id, id, completed));
     return <div className="workspace-map-scene">
-      <main className="workspace-map" aria-label="工作区"><GraphView key={`${space.id}-${tab.id}`} space={{...space, graph}} onChange={changeView}
+      <main className="workspace-map" aria-label="工作区"><GraphView key={`${space.id}-${tab.id}`} space={{...space, graph}} onChange={changeView} branchLayout
         onBackgroundChange={persistence.readOnly ? undefined : background => updateSpace(w => updateMapGraph(w, {...mapGraph(w, tab.id), background}, tab.id))} editing={{
         canUndo:!!editor.past[space.id]?.length,canRedo:!!editor.future[space.id]?.length,error:editor.error,
         undo:()=>{setNewNodeId(null);dispatch({type:'undo',workspaceId:space.id});},redo:()=>{setNewNodeId(null);dispatch({type:'redo',workspaceId:space.id});},
@@ -883,7 +921,13 @@ export default function Workbench() {
     }}/>}
 
     {dialog==='pulls'&&<MonitorDialog monitor={monitor} state={state} initialUrl={selectedPull} onOpen={openAgent} onCreate={persistence.readOnly?undefined:createPullSession} onClose={()=>setDialog(null)}/>}
-    {dialog === 'issues' && issueBoardEnabled && <IssueBoardDialog repositories={monitor.pulls} onClose={() => setDialog(null)}/>}
+    {dialog === 'issues' && issueBoardEnabled && <IssueBoardDialog repositories={monitor.pulls} onClose={() => setDialog(null)} actions={{
+      workspaces: state.spaces, activeWorkspaceId: space.id,
+      agents: (Object.keys(agentNames) as NonNullable<AgentSession['agentId']>[]).filter(id => localBackends?.some(item => item.id === id && item.available)),
+      readOnly: !persistence.ready || persistence.readOnly,
+      links: issueLinks, createTask: createTaskFromIssue, linkNode: linkNodeFromIssue,
+      createDraft: createDraftFromIssue, openLink: openIssueLink,
+    }}/>}
     {dialog === 'plugins' && <PluginManagerDialog builtins={<>
       <MonitorCard monitor={monitor}/>
       <IssueBoardCard enabled={issueBoardEnabled} onToggle={toggleIssueBoard} onOpen={openIssueBoard}/>

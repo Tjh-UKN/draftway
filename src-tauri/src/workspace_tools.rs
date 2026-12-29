@@ -25,9 +25,14 @@ pub fn definitions() -> Value {
     ])
 }
 
-pub(crate) fn definitions_for_manager(manager: bool) -> Value {
+pub(crate) fn definitions_for_session(manager: bool) -> Value {
     let mut definitions = definitions();
-    if manager {definitions.as_array_mut().unwrap().extend(crate::workspace_manager::tools());}
+    let tools = definitions.as_array_mut().unwrap();
+    if manager {
+        tools.extend(crate::workspace_manager::tools());
+    } else {
+        tools.push(crate::workspace_manager::subtask_tool());
+    }
     definitions
 }
 fn string<'a>(args: &'a Value, key: &str, limit: usize) -> Result<&'a str> {args[key].as_str().filter(|s|s.len()<=limit && !s.contains('\0')).ok_or_else(||format!("参数 {key} 无效"))}
@@ -48,7 +53,7 @@ fn material_payload(space: &Value, session: &Value, args: &Value) -> Result<Valu
     Ok(json!({"title": title, "target": target}))
 }
 
-fn subtasks_payload(args: &Value) -> Result<Value> {
+pub(crate) fn subtasks_payload(args: &Value) -> Result<Value> {
     let tasks = args["tasks"].as_array()
         .filter(|tasks| (1..=SUBTASK_LIMIT).contains(&tasks.len()))
         .ok_or_else(|| format!("每次需要提供 1 至 {SUBTASK_LIMIT} 个子任务"))?;
@@ -135,25 +140,36 @@ pub fn call(store: &Store, session_id: &str, name: &str, args: &Value) -> Result
     }
     Ok(json!({"recorded":true,"operationId":op.id,"sequence":op.seq,"message":"操作已记录；前台若有同时编辑，保留用户内容并把 AI 内容写入建议记录。事件进度与验收状态保持独立。"}))
 }
-fn dispatch(store: &Store, session: &str, manager: Option<&crate::workspace_manager::Access>, method: &str, params: &Value) -> Result<Value> {
+
+struct SessionAccess {
+    bridge: crate::workspace_manager::Access,
+    manager: bool,
+}
+
+fn dispatch(store: &Store, session: &str, access: Option<&SessionAccess>, method: &str, params: &Value) -> Result<Value> {
     match method {
         "initialize"=>Ok(json!({"protocolVersion":"2025-06-18","capabilities":{"tools":{}},"serverInfo":{"name":"northstar-workspace","version":"1.0.0"}})),
-        "ping"=>Ok(json!({})),"tools/list"=>Ok(json!({"tools":definitions_for_manager(manager.is_some())})),
+        "ping"=>Ok(json!({})),
+        "tools/list" => Ok(json!({"tools": access.map_or_else(definitions, |a| definitions_for_session(a.manager))})),
         "tools/call"=>{
             let name = params["name"].as_str().ok_or("工具名称无效")?;
             let args = &params["arguments"];
-            let result = if name.starts_with("northstar_session_") {
-                manager.ok_or_else(|| "会话管理工具仅向 AI 管家开放".to_string()).and_then(|access| access.call(session, name, args))
+            let result = if name == crate::workspace_manager::DELEGATE_SUBTASK {
+                access.filter(|a| !a.manager).ok_or_else(|| "请在关联节点的普通会话中派发子任务".to_string())
+                    .and_then(|a| a.bridge.call(session, name, args))
+            } else if name.starts_with("northstar_session_") {
+                access.filter(|a| a.manager).ok_or_else(|| "会话管理工具仅向 AI 管家开放".to_string())
+                    .and_then(|a| a.bridge.call(session, name, args))
             } else {call(store, session, name, args)};
             Ok(match result {Ok(value)=>json!({"content":[{"type":"text","text":serde_json::to_string(&value).map_err(error)?}],"isError":false}),Err(error)=>json!({"content":[{"type":"text","text":error}],"isError":true})})
         }
         _=>Err("未知 MCP 方法".into())
     }
 }
-fn serve(root: &Path, session: &str, manager: Option<&crate::workspace_manager::Access>) -> Result<()> {
+fn serve(root: &Path, session: &str, access: Option<&SessionAccess>) -> Result<()> {
     let store=Store::open(root.into())?;let input=std::io::stdin();let mut reader=input.lock();let output=std::io::stdout();let mut writer=output.lock();let mut line=String::new();
     loop {line.clear();if reader.by_ref().take(1_000_001).read_line(&mut line).map_err(error)?==0 {break;}if line.len()>1_000_000 {return Err("MCP 请求过大".into());}let value:Value=match serde_json::from_str(&line) {Ok(value)=>value,Err(_)=>{continue;}};let Some(id)=value.get("id") else{continue;};
-        let response=match dispatch(&store,session,manager,value["method"].as_str().unwrap_or(""),&value["params"]) {Ok(result)=>json!({"jsonrpc":"2.0","id":id,"result":result}),Err(error)=>json!({"jsonrpc":"2.0","id":id,"error":{"code":-32601,"message":error}})};
+        let response=match dispatch(&store,session,access,value["method"].as_str().unwrap_or(""),&value["params"]) {Ok(result)=>json!({"jsonrpc":"2.0","id":id,"result":result}),Err(error)=>json!({"jsonrpc":"2.0","id":id,"error":{"code":-32601,"message":error}})};
         serde_json::to_writer(&mut writer,&response).map_err(error)?;writer.write_all(b"\n").and_then(|_|writer.flush()).map_err(error)?;
     }Ok(())
 }
@@ -164,10 +180,19 @@ pub fn cli() -> bool {
         let session = args.get(3).ok_or("缺少会话标识")?;
         let access = match args.get(4..) {
             Some([]) => None,
-            Some([address, token]) => Some(crate::workspace_manager::Access {
-                address: address.to_string_lossy().parse().map_err(error)?, token: token.to_string_lossy().into_owned(),
-            }),
-            _ => return Err("AI 管家连接参数无效".into()),
+            Some([address, token, role @ ..]) => {
+                let manager = match role {
+                    [] => true,
+                    [mode] if mode == "node" => false,
+                    _ => return Err("工作区工具连接参数无效".into()),
+                };
+                let bridge = crate::workspace_manager::Access {
+                    address: address.to_string_lossy().parse().map_err(error)?,
+                    token: token.to_string_lossy().into_owned(),
+                };
+                Some(SessionAccess { bridge, manager })
+            }
+            _ => return Err("工作区工具连接参数无效".into()),
         };
         serve(&PathBuf::from(root), &session.to_string_lossy(), access.as_ref())
     })();

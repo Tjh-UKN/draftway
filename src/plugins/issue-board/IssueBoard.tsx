@@ -1,6 +1,7 @@
-import {useEffect, useMemo, useRef, useState} from 'react';
+import {useEffect, useId, useMemo, useRef, useState} from 'react';
 import {invoke, isTauri} from '@tauri-apps/api/core';
-import {ArrowUpRight, CircleCheck, CircleDot, MessageCircle, Power, RefreshCw, Search, UserRound, X} from 'lucide-react';
+import {ArrowUpRight, CircleCheck, CircleDot, Link2, ListTodo, MessageCircle, MessageSquare, Power, RefreshCw, Search, UserRound, X} from 'lucide-react';
+import type {IssueLink} from '../../next/issue-work';
 import {Dialog} from '../../next/ui';
 import {filterIssues, normalizeRepository, relationLabels, type AccountIssueSnapshot, type DisplayedIssue, type IssuePlatform, type IssueRepository, type IssueState} from './model';
 import {useIssueRepositories} from './useIssueRepositories';
@@ -13,6 +14,22 @@ const previousRepositoryPrefix = 'draftway-issue-board-repository:';
 
 type StateFilter = IssueState | 'all';
 interface ReadResult<T> {request: string; data?: T; at?: number; busy: boolean; error: string}
+type IssueAgent = 'codex' | 'claude' | 'pi';
+
+export interface IssueBoardActions {
+  workspaces: readonly {id: string; name: string; nodes: readonly {id: string; title: string}[]}[];
+  activeWorkspaceId: string;
+  agents: readonly IssueAgent[];
+  readOnly: boolean;
+  links: (issue: DisplayedIssue) => readonly IssueLink[];
+  createTask: (issue: DisplayedIssue, workspaceId: string) => void;
+  linkNode: (issue: DisplayedIssue, workspaceId: string, nodeId: string) => void;
+  createDraft: (issue: DisplayedIssue, workspaceId: string, nodeId: string | null, backend: IssueAgent) => void;
+  openLink: (link: IssueLink) => void;
+}
+
+const agentLabels: Record<IssueAgent, string> = {codex: 'Codex', claude: 'Claude Code', pi: 'Pi'};
+const stateLabels: Record<IssueState, string> = {open: '进行中', closed: '已关闭'};
 
 function readSelectedRepositories(): string[] {
   try {
@@ -114,12 +131,12 @@ export function IssueBoardCard({enabled, onToggle, onOpen}: {enabled: boolean; o
       {enabled && <button type="button" className="plugin-button primary" onClick={onOpen}>打开看板</button>}
       <button type="button" className="plugin-button" onClick={onToggle}><Power size={13}/>{enabled ? '停用' : '启用'}</button>
     </header>
-    <p>同步 GitHub 和 GitCode 账号关联的 Issue，并浏览指定仓库。</p>
+    <p>查看 GitHub 和 GitCode Issue，并关联 Draftway 节点和会话。</p>
   </article>;
 }
 
-export function IssueBoardDialog({repositories = [], onClose}: {
-  repositories?: readonly IssueRepository[]; onClose: () => void;
+export function IssueBoardDialog({repositories = [], actions, onClose}: {
+  repositories?: readonly IssueRepository[]; actions: IssueBoardActions; onClose: () => void;
 }) {
   const [selectedRepos, setSelectedRepos] = useState(readSelectedRepositories);
   const [discoveredRepos, setDiscoveredRepos] = useState(readPreviousRepositories);
@@ -131,6 +148,9 @@ export function IssueBoardDialog({repositories = [], onClose}: {
   const [state, setState] = useState<StateFilter>('open');
   const [accountState, setAccountState] = useState<StateFilter>('open');
   const [query, setQuery] = useState('');
+  const [selection, setSelection] = useState<DisplayedIssue>();
+  const searchInput = useRef<HTMLInputElement>(null);
+  const actionTrigger = useRef<HTMLButtonElement>(null);
   const mine = scope === 'mine';
   const accountArgs = useMemo(() => ({state: accountState}), [accountState]);
   const account = useIssues<AccountIssueSnapshot>('issue_board_load_mine', accountArgs, true);
@@ -180,6 +200,15 @@ export function IssueBoardDialog({repositories = [], onClose}: {
     return [...unique.values()].sort((a, b) => (Date.parse(b.updated) || 0) - (Date.parse(a.updated) || 0));
   }, [mine, visibleSources, repoIssues.sources]);
   const filtered = filterIssues(issues, query);
+  const selectedIssue = selection && (issues.find(issue => issue.url === selection.url) ?? selection);
+
+  function closeIssue() {
+    setSelection(undefined);
+    requestAnimationFrame(() => {
+      const trigger = actionTrigger.current;
+      (trigger?.isConnected ? trigger : searchInput.current)?.focus({preventScroll: true});
+    });
+  }
 
   function addRepository(address: string) {
     setSelectedRepos(previous => previous.some(repo => repo.toLowerCase() === address.toLowerCase())
@@ -215,7 +244,8 @@ export function IssueBoardDialog({repositories = [], onClose}: {
     : !mine && !hasData ? '暂时无法读取所选仓库的 Issue。'
     : '没有符合条件的 Issue';
 
-  return <Dialog title="Issue 看板" className="issue-board" onClose={onClose}>
+  return <>
+    <Dialog title="Issue 看板" className="issue-board" onClose={onClose}>
     {mine && <div className="issue-board-source">
       <span className="issue-board-source-icon"><UserRound size={19}/></span>
       <div className="issue-board-source-info">
@@ -229,7 +259,7 @@ export function IssueBoardDialog({repositories = [], onClose}: {
         <button type="button" aria-pressed={!mine} onClick={() => switchScope('repositories')}>多个仓库</button>
       </div>
       <label className="issue-board-search">
-        <Search size={15}/><input data-dialog-initial-focus placeholder="搜索编号、标题、标签或账号" aria-label="搜索 Issue" value={query} onChange={event => setQuery(event.target.value)}/>
+        <Search size={15}/><input ref={searchInput} data-dialog-initial-focus placeholder="搜索编号、标题、标签或账号" aria-label="搜索 Issue" value={query} onChange={event => setQuery(event.target.value)}/>
       </label>
       {mine && <select value={platform} onChange={event => setPlatform(event.target.value as IssuePlatform | '')} aria-label="平台">
         <option value="">全部平台</option><option value="GitHub">GitHub</option><option value="GitCode">GitCode</option>
@@ -281,40 +311,141 @@ export function IssueBoardDialog({repositories = [], onClose}: {
     </div>)}
     <div className="issue-board-results" aria-busy={busy}>
       {filtered.length
-        ? <ul aria-label="Issue 列表">{filtered.map(issue => <IssueRow issue={issue} key={issue.url} onOpen={openIssue}/>)}</ul>
+        ? <ul aria-label="Issue 列表">{filtered.map(issue => <IssueRow issue={issue} key={issue.url}
+            linkCount={actions.links(issue).length} onOpenOriginal={() => void openIssue(issue.url)} onSelect={trigger => {
+              actionTrigger.current = trigger;
+              setSelection(issue);
+            }}/>)}</ul>
         : <div className="issue-board-empty"><CircleDot size={24}/><p role="status">{empty}</p></div>}
     </div>
     <footer className="issue-board-footer">
       <span>{hasData ? `显示 ${filtered.length} 条 Issue` : ''}</span>
       <span role="status">{busy ? '正在同步…' : at ? `更新于 ${dateFormat.format(at)} · 每 5 分钟刷新` : ''}</span>
     </footer>
-  </Dialog>;
+    </Dialog>
+    {selectedIssue && <Dialog title="Issue 详情" className="issue-board-action-dialog" onClose={closeIssue}>
+      <IssueDetail key={selectedIssue.url} issue={selectedIssue} actions={actions}/>
+    </Dialog>}
+  </>;
 }
 
-function IssueRow({issue, onOpen}: {issue: DisplayedIssue; onOpen: (url: string) => void}) {
+function IssueDetail({issue, actions}: {issue: DisplayedIssue; actions: IssueBoardActions}) {
+  const [workspaceId, setWorkspaceId] = useState(actions.activeWorkspaceId);
+  const [nodeId, setNodeId] = useState('');
+  const [agent, setAgent] = useState<IssueAgent>();
+  const [error, setError] = useState('');
+  const [notice, setNotice] = useState('');
+  const workspace = actions.workspaces.find(item => item.id === workspaceId) ?? actions.workspaces[0];
+  const node = workspace && workspace.id === workspaceId ? workspace.nodes.find(item => item.id === nodeId) : undefined;
+  const backend = agent && actions.agents.includes(agent) ? agent : actions.agents[0];
+  const links = actions.links(issue);
+  const linked = workspace && node && links.some(link => link.kind === 'node' && link.workspaceId === workspace.id && link.id === node.id);
+  const updated = Date.parse(issue.updated);
+
+  function run(action: () => void, success = '') {
+    setError('');
+    setNotice('');
+    try {
+      action();
+      setNotice(success);
+    } catch (cause) { setError(cause instanceof Error ? cause.message : String(cause)); }
+  }
+
+  async function openOriginal() {
+    setError('');
+    try { await invoke('open_external_url', {url: issue.url}); }
+    catch (cause) { setError(cause instanceof Error ? cause.message : String(cause)); }
+  }
+
+  return <div className="issue-board-detail">
+    <div className="issue-board-detail-title">
+      <span>{[issue.platform, issue.repo, `#${issue.number}`].filter(Boolean).join(' · ')}</span>
+      <h3 data-dialog-initial-focus tabIndex={-1}>{issue.title}</h3>
+    </div>
+    <section className="issue-board-detail-status" aria-label="Issue 状态">
+      <span className="issue-board-state" data-state={issue.state}>{stateLabels[issue.state]}</span>
+      {Number.isFinite(updated) && <time title={issue.updated} dateTime={issue.updated}>更新于 {dateFormat.format(updated)}</time>}
+      <span>{issue.comments} 条评论</span>
+      {issue.assignees.length > 0 && <span>经办人 {issue.assignees.map(assignee => '@' + assignee).join('、')}</span>}
+      {issue.labels.map(label => <span className="issue-board-label" key={label}>{label}</span>)}
+    </section>
+    <section className="issue-board-detail-actions" aria-label="在 Draftway 继续">
+      <div className="issue-board-action-row">
+        <label>目标工作区<select value={workspace?.id ?? ''} onChange={event => { setWorkspaceId(event.target.value); setNodeId(''); setError(''); setNotice(''); }}>
+          {actions.workspaces.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
+        </select></label>
+        <button type="button" className="issue-board-button issue-board-primary" disabled={actions.readOnly || !workspace}
+          onClick={() => workspace && run(() => actions.createTask(issue, workspace.id), '任务已添加')}><ListTodo size={15}/>新建任务</button>
+      </div>
+      <div className="issue-board-action-row">
+        <label>地图节点<select value={node?.id ?? ''} onChange={event => { setNodeId(event.target.value); setError(''); setNotice(''); }}>
+          <option value="">选择节点（可选）</option>
+          {workspace?.nodes.map(item => <option key={item.id} value={item.id}>{item.title}</option>)}
+        </select></label>
+        <button type="button" className="issue-board-button" disabled={actions.readOnly || !workspace || !node || linked}
+          onClick={() => workspace && node && run(() => actions.linkNode(issue, workspace.id, node.id), '已关联节点')}><Link2 size={15}/>{linked ? '已关联' : '关联节点'}</button>
+      </div>
+      <div className="issue-board-action-row">
+        <label>执行器<select value={backend ?? ''} disabled={!backend} onChange={event => setAgent(event.target.value as IssueAgent)}>
+          {!backend && <option value="">暂无可用执行器</option>}
+          {actions.agents.map(item => <option key={item} value={item}>{agentLabels[item]}</option>)}
+        </select></label>
+        <button type="button" className="issue-board-button" disabled={actions.readOnly || !workspace || !backend}
+          onClick={() => workspace && backend && run(() => actions.createDraft(issue, workspace.id, node?.id ?? null, backend), '草稿已创建')}><MessageSquare size={15}/>新建会话草稿</button>
+      </div>
+      {actions.readOnly && <p className="issue-board-warning">工作台尚未就绪或处于只读状态。</p>}
+      {error && <p className="issue-board-error" role="alert">{error}</p>}
+      {notice && <p className="issue-board-action-status" role="status">{notice}</p>}
+    </section>
+    {links.length > 0 && <section className="issue-board-detail-links" aria-labelledby="issue-board-links-heading">
+      <h4 id="issue-board-links-heading">Draftway 关联</h4>
+      <ul>{links.map(link => <li key={`${link.kind}/${link.workspaceId}/${link.id}`}>
+        <button type="button" onClick={() => run(() => actions.openLink(link))}>
+          {link.kind === 'node' ? <ListTodo size={15}/> : <MessageSquare size={15}/>}
+          <span><strong>{link.title}</strong><small>{link.workspaceName}</small></span>
+          <span className="issue-board-link-action">{link.kind === 'node' ? '打开节点' : '打开会话'}</span>
+        </button>
+      </li>)}</ul>
+    </section>}
+    <div><button type="button" className="issue-board-button" onClick={() => void openOriginal()}>打开原帖<ArrowUpRight size={14}/></button></div>
+  </div>;
+}
+
+function IssueRow({issue, linkCount, onSelect, onOpenOriginal}: {
+  issue: DisplayedIssue; linkCount: number; onSelect: (trigger: HTMLButtonElement) => void; onOpenOriginal: () => void;
+}) {
+  const metadataId = useId();
   const Status = issue.state === 'open' ? CircleDot : CircleCheck;
-  const status = issue.state === 'open' ? '进行中' : '已关闭';
+  const status = stateLabels[issue.state];
   const update = Date.parse(issue.updated);
   const validUpdate = Number.isFinite(update);
-  return <li>
-    <button type="button" className="issue-board-row" onClick={() => onOpen(issue.url)}>
-      <span className="issue-board-state-icon" data-state={issue.state} title={status}><Status size={18} aria-label={status}/></span>
+  return <li className="issue-board-entry">
+    <button type="button" className="issue-board-row" aria-haspopup="dialog" aria-label={`查看 Issue #${issue.number} · ${issue.title}`}
+      aria-describedby={metadataId} onClick={event => onSelect(event.currentTarget)}>
+      <span className="issue-board-state-icon" data-state={issue.state} aria-hidden="true"><Status size={18}/></span>
       <span className="issue-board-row-body">
         <strong>{issue.title}</strong>
-        <span className="issue-board-row-meta">
+        <span className="issue-board-row-meta" id={metadataId}>
+          <span className="issue-board-state" data-state={issue.state}>{status}</span>
           {issue.repo && <span className="issue-board-repository">{issue.platform} · {issue.repo}</span>}
           <span>#{issue.number}</span>
-          {issue.author && <span>由 @{issue.author} 创建</span>}
+          {issue.author && <span className="issue-board-author">由 @{issue.author} 创建</span>}
           {issue.assignees.length > 0 && <span>经办人 {issue.assignees.map(assignee => '@' + assignee).join('、')}</span>}
           {issue.relations.map(relation => <span key={relation} className="issue-board-relation">{relationLabels[relation]}</span>)}
           {issue.labels.map(label => <span className="issue-board-label" key={label}>{label}</span>)}
         </span>
       </span>
       <span className="issue-board-row-side">
+        <span className="issue-board-linked" title={linkCount > 0 ? `${linkCount} 条 Draftway 关联` : undefined}>
+          {linkCount > 0 && <>已关联 {linkCount > 99 ? '99+' : linkCount}</>}
+        </span>
         <span className="issue-board-comment" aria-label={`${issue.comments} 条评论`}><MessageCircle size={13}/>{issue.comments}</span>
         {validUpdate && <time title={issue.updated} dateTime={issue.updated}>{dateFormat.format(update)}</time>}
       </span>
-      <ArrowUpRight className="issue-board-row-link" size={15} aria-hidden="true"/>
+    </button>
+    <button type="button" className="issue-board-button issue-board-open-original" title="打开原帖"
+      aria-label={`打开原帖 #${issue.number} · ${issue.title}`} onClick={onOpenOriginal}>
+      <ArrowUpRight size={16} aria-hidden="true"/>
     </button>
   </li>;
 }

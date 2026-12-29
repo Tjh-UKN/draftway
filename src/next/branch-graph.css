@@ -1,0 +1,192 @@
+.branch-graph {
+  --branch-color: var(--app-accent);
+  --branch-edge-wash: var(--app-graph-bg);
+}
+
+:root[data-appearance="dark"] .branch-graph {
+  --branch-edge-wash: var(--app-text);
+}
+
+.branch-graph [data-map-color="0"] { --branch-color: #9062be; }
+.branch-graph [data-map-color="1"] { --branch-color: #3b83bf; }
+.branch-graph [data-map-color="2"] { --branch-color: #278e83; }
+.branch-graph [data-map-color="3"] { --branch-color: #b98238; }
+.branch-graph [data-map-color="4"] { --branch-color: #bb6655; }
+.branch-graph [data-map-color="5"] { --branch-color: #ae5d85; }
+.branch-graph [data-map-color="6"] { --branch-color: #6574b9; }
+
+.graph-view.branch-graph .graph-node[data-map-depth] {
+  --node-min-height: 32px;
+  --node-padding-block: 6px;
+  --node-padding-inline: 9px;
+  --node-font-size: 13px;
+  --node-line-height: 18px;
+  --node-font-weight: 500;
+  --node-tint: 11%;
+  --node-ink: color-mix(in srgb, var(--branch-color) 24%, var(--app-text));
+  box-sizing: border-box;
+  width: max-content;
+  min-width: 76px;
+  max-width: 220px;
+  min-height: var(--node-min-height) !important;
+  border-radius: 6px;
+  border-color: color-mix(in srgb, var(--branch-color) 24%, var(--app-divider));
+  background: color-mix(in srgb, var(--branch-color) var(--node-tint), var(--app-panel));
+  color: var(--node-ink);
+  box-shadow: none;
+}
+
+.graph-view.branch-graph .graph-node[data-map-role="center"] {
+  --node-min-height: 50px;
+  --node-padding-block: 10px;
+  --node-padding-inline: 14px;
+  --node-font-size: 21px;
+  --node-line-height: 28px;
+  --node-font-weight: 700;
+  --node-ink: color-mix(in srgb, var(--app-accent) 26%, var(--app-text));
+  min-width: 138px;
+  max-width: 236px;
+  border-radius: 11px;
+  border-color: color-mix(in srgb, var(--app-accent) 58%, var(--app-divider));
+  background: linear-gradient(105deg,
+    color-mix(in srgb, var(--app-accent) 12%, var(--app-panel)),
+    color-mix(in srgb, var(--app-accent) 31%, var(--app-panel)));
+}
+
+.graph-view.branch-graph .graph-node[data-map-role="main"] {
+  --node-min-height: 42px;
+  --node-padding-block: 9px;
+  --node-padding-inline: 12px;
+  --node-font-size: 16px;
+  --node-line-height: 22px;
+  --node-font-weight: 650;
+  --node-ink: color-mix(in srgb, var(--branch-color) 30%, var(--app-text));
+  min-width: 102px;
+  max-width: 232px;
+  border-radius: 9px;
+  border-color: color-mix(in srgb, var(--branch-color) 48%, var(--app-divider));
+  background: linear-gradient(105deg,
+    color-mix(in srgb, var(--branch-color) 14%, var(--app-panel)),
+    color-mix(in srgb, var(--branch-color) 30%, var(--app-panel)));
+}
+
+.graph-view.branch-graph .graph-node[data-map-role="section"] {
+  --node-min-height: 36px;
+  --node-font-size: 14px;
+  --node-line-height: 20px;
+  --node-font-weight: 650;
+  border-color: color-mix(in srgb, var(--branch-color) 38%, var(--app-divider));
+  background: linear-gradient(105deg,
+    color-mix(in srgb, var(--branch-color) 9%, var(--app-panel)),
+    color-mix(in srgb, var(--branch-color) 20%, var(--app-panel)));
+}
+
+.graph-view.branch-graph .graph-node[data-map-role="subbranch"] {
+  --node-font-weight: 600;
+}
+
+.graph-view.branch-graph .graph-node[data-node-status="completed"] {
+  --node-ink: var(--app-text);
+  border-color: color-mix(in srgb, var(--app-success) 42%, var(--app-divider));
+  background: color-mix(in srgb, var(--app-success-bg) 72%, var(--app-panel));
+}
+
+.graph-view.branch-graph .graph-node[data-map-depth] .graph-node-content {
+  width: auto;
+  min-height: calc(var(--node-min-height) - 2px);
+  padding: var(--node-padding-block) var(--node-padding-inline);
+  gap: 4px;
+}
+
+.branch-graph .graph-node[data-map-depth] .map-node-heading {
+  position: relative;
+  display: grid;
+  grid-template-columns: 7px minmax(0, 1fr);
+  align-items: center;
+  column-gap: 8px;
+  width: auto;
+}
+
+.branch-graph .graph-node[data-node-status="completed"] .map-node-heading {
+  padding-inline-end: 18px;
+}
+
+.graph-view.branch-graph .graph-node[data-map-depth] .map-node-title {
+  grid-area: 1 / 2;
+  max-width: none;
+  color: var(--node-ink);
+}
+
+.graph-view.branch-graph .graph-node[data-map-depth] :is(.map-node-title strong, .map-node-title-sizer, .map-node-input) {
+  font-family: inherit;
+  font-size: var(--node-font-size) !important;
+  font-weight: var(--node-font-weight) !important;
+  line-height: var(--node-line-height);
+}
+
+.graph-view.branch-graph .graph-node[data-map-depth] :is(.map-node-title strong, .map-node-title-sizer) {
+  display: block !important;
+  max-width: none;
+  overflow: visible;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap !important;
+}
+
+.branch-graph .map-node-title-sizer {
+  grid-area: 1 / 2;
+  visibility: hidden;
+}
+
+.branch-graph .map-node-title-sizer::after {
+  content: '\200b';
+}
+
+.graph-view.branch-graph .graph-node[data-map-depth] .map-node-input {
+  grid-area: 1 / 2;
+  position: absolute;
+  inset: 0;
+  box-sizing: border-box;
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+  max-height: none;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--node-ink);
+  caret-color: var(--node-ink);
+  resize: none;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+.graph-view.branch-graph .graph-node .node-session-count {
+  margin-inline-start: 15px;
+  white-space: nowrap;
+}
+
+.graph-view.branch-graph .graph-node .node-session-count.node-activity {
+  max-width: calc(100% - 15px);
+}
+
+.graph-view.branch-graph .graph-node[data-map-depth]:hover {
+  border-color: color-mix(in srgb, var(--branch-color) 70%, var(--app-divider));
+}
+
+.graph-view.branch-graph .graph-node[data-map-depth]:is(.selected, .multi-selected, :focus-within) {
+  --node-ring: color-mix(in srgb, var(--branch-color) 62%, var(--app-text));
+  border-color: var(--node-ring);
+  box-shadow: 0 0 0 1px var(--node-ring);
+}
+
+.graph-view.branch-graph .graph-edges .graph-edge-ribbon {
+  fill: color-mix(in srgb, var(--branch-color) 62%, var(--branch-edge-wash));
+  stroke: none;
+  opacity: .82;
+}
+
+.graph-view.branch-graph .graph-edges .graph-edge-ribbon.graph-edge-active {
+  fill: color-mix(in srgb, var(--branch-color) 64%, var(--app-text));
+  opacity: 1;
+}

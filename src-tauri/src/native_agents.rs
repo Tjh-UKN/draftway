@@ -158,6 +158,15 @@ pub struct Backend {pub id: String, pub available: bool, pub detail: String}
 #[derive(Clone)]
 pub struct WorkspaceTools {pub executable: PathBuf, pub root: PathBuf, pub definitions: Value}
 pub struct ToolConfig {pub command: String, pub args: Vec<String>, pub definitions: Value}
+
+pub(crate) struct PreparedSession {
+    workspace_id: String,
+    backend: String,
+    title: String,
+    cwd: String,
+    workspace_manager: bool,
+}
+
 #[derive(Default)]
 struct ReaderOwner {
     startup_run: String,
@@ -446,13 +455,41 @@ impl AgentHost {
         Ok(())
     }
     fn create_with_role(&self, id: String, workspace_id: String, node_id: Option<String>, backend: String, title: String, cwd: Option<String>, workspace_manager: bool) -> Result<AgentSession> {
-        if !valid_id(&id) || !valid_id(&workspace_id) || node_id.as_ref().is_some_and(|id| !valid_id(id)) {return Err("会话归属标识无效".into());}
-        if !["codex", "claude", "pi"].contains(&backend.as_str()) {return Err("不支持的执行器".into());}
+        if !valid_id(&id) || node_id.as_ref().is_some_and(|id| !valid_id(id)) {return Err("会话归属标识无效".into());}
         if let Ok(existing) = self.session(&id) {if existing.workspace_id == workspace_id && existing.backend == backend {return Ok(existing);} return Err("会话标识已被占用".into());}
+        let prepared = self.prepare_session(workspace_id, backend, title, cwd, workspace_manager)?;
+        self.register_session(id, node_id, prepared)
+    }
+    pub(crate) fn prepare_session(&self, workspace_id: String, backend: String, title: String, cwd: Option<String>, workspace_manager: bool) -> Result<PreparedSession> {
+        if !valid_id(&workspace_id) {return Err("会话归属标识无效".into());}
+        if !["codex", "claude", "pi"].contains(&backend.as_str()) {return Err("不支持的执行器".into());}
         if providers::discover(&backend).is_none() {return Err("未找到所选执行器，请先安装或确认 WSL 中的命令可用。".into());}
         let cwd = self.workspace_cwd(&workspace_id, cwd)?;
-        let session = AgentSession {id: id.clone(), workspace_id, node_id, backend, title: if title.trim().is_empty() {"新的会话".into()} else {title.chars().take(100).collect()}, cwd, source_id: None, created_at: now(), revision: 1, messages: Vec::new(), runs: Vec::new(), requests: Vec::new(), error: None, effective_model: None, effective_effort: None, claude_permission_mode: None, workspace_manager, worktree:None};
-        {let mut sessions=self.sessions.lock().map_err(|e|e.to_string())?;if self.maintenance.load(Ordering::SeqCst){return Err("正在恢复会话，请稍后重试".into());}self.persist(&session)?;sessions.insert(id,session.clone());}(self.sink)(&session); Ok(session)
+        Ok(PreparedSession { workspace_id, backend, title, cwd, workspace_manager })
+    }
+    pub(crate) fn register_session(&self, id: String, node_id: Option<String>, prepared: PreparedSession) -> Result<AgentSession> {
+        let PreparedSession { workspace_id, backend, title, cwd, workspace_manager } = prepared;
+        let session = AgentSession {
+            id: id.clone(), workspace_id, node_id, backend,
+            title: if title.trim().is_empty() {"新的会话".into()} else {title.chars().take(100).collect()},
+            cwd, source_id: None, created_at: now(), revision: 1, messages: Vec::new(),
+            runs: Vec::new(), requests: Vec::new(), error: None, effective_model: None,
+            effective_effort: None, claude_permission_mode: None, workspace_manager, worktree: None,
+        };
+        {
+            let mut sessions = self.sessions.lock().map_err(|e| e.to_string())?;
+            if self.maintenance.load(Ordering::SeqCst) {return Err("正在恢复会话，请稍后重试".into());}
+            if let Some(existing) = sessions.get(&id) {
+                if existing.workspace_id == session.workspace_id && existing.backend == session.backend {
+                    return Ok(existing.clone());
+                }
+                return Err("会话标识已被占用".into());
+            }
+            self.persist(&session)?;
+            sessions.insert(id, session.clone());
+        }
+        (self.sink)(&session);
+        Ok(session)
     }
     fn workspace_cwd(&self, workspace_id: &str, cwd: Option<String>) -> Result<String> {
         let _probe = self.workspace_probe_gate.read().map_err(|e| e.to_string())?;
@@ -600,12 +637,16 @@ impl AgentHost {
         let mut tools = if pi_web {None} else {
             self.tools.lock().map_err(|e| e.to_string())?.clone().map(|tools|ToolConfig{command:tools.executable.to_string_lossy().into(),args:vec!["--northstar-mcp".into(),tools.root.to_string_lossy().into(),id.into()],definitions:tools.definitions})
         };
-        if session.workspace_manager {
-            let tools = tools.as_mut().ok_or("AI 管家工具未初始化")?;
+        {
             let bridge = self.manager_bridge.lock().map_err(|e|e.to_string())?;
-            let access = bridge.as_ref().ok_or("AI 管家工具未初始化")?.access(id)?;
-            tools.args.extend([access.address.to_string(), access.token]);
-            tools.definitions = crate::workspace_tools::definitions_for_manager(true);
+            if let (Some(tools), Some(bridge)) = (tools.as_mut(), bridge.as_ref()) {
+                let access = bridge.access(id)?;
+                tools.args.extend([access.address.to_string(), access.token]);
+                if !session.workspace_manager {tools.args.push("node".into());}
+                tools.definitions = crate::workspace_tools::definitions_for_session(session.workspace_manager);
+            } else if session.workspace_manager {
+                return Err("AI 管家工具未初始化".into());
+            }
         }
         // Serialize launching Claude with mode changes so a new process reads the latest selection.
         let is_claude = session.backend == "claude";

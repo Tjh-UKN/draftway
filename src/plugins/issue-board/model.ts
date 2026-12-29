@@ -66,3 +66,14 @@ export function normalizeRepository(input: string): string | null {
   if ((host === 'github.com' && parts.length !== 2) || parts.some(part => !part || part === '.' || part === '..')) return null;
   return host + '/' + path;
 }
+
+export function normalizeIssueUrl(input: unknown): string | null {
+  if (typeof input !== 'string' || input.length > 4096) return null;
+  let url: URL;
+  try { url = new URL(input); } catch { return null; }
+  if (!['https:', 'http:'].includes(url.protocol) || url.username || url.password || url.port) return null;
+  const match = url.pathname.match(/^\/(.+)\/issues\/([1-9]\d*)\/?$/i);
+  if (!match) return null;
+  const repository = normalizeRepository(`${url.hostname}/${match[1]}`);
+  return repository ? `https://${repository}/issues/${match[2]}` : null;
+}

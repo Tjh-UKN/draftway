@@ -1,4 +1,5 @@
 import {isChatFiles, type ChatFile} from './session-files';
+import {normalizeIssueUrl} from '../plugins/issue-board/model';
 import {descendants, isTask, newSpace, parseState, seedState, syncTaskProgress, taskChildren, type DesignState, type MindNode, type Space} from './model';
 import type {WidgetWindowRect} from '../workspace-layout';
 import type {LayoutTemplate} from './composition';
@@ -36,6 +37,7 @@ export interface AgentSession {
   id: string; workspaceId: string; nodeId: string | null; integrationId: string;
   title: string; messages: Message[]; draft: string; unread: boolean; createdAt: number;
   draftFiles?: ChatFile[];
+  issueUrl?: string;
   agentId?: 'codex' | 'claude' | 'pi'; linkedNodeIds?: string[];
   cwd?: string; sourceId?: string | null; nativeRevision?: number; requests?: AgentRequest[]; connectionError?: string; workspaceManager?: boolean;
   selectedModel?: string; selectedEffort?: string;
@@ -167,11 +169,13 @@ function migrateMaterialTabs(dock: DockState, oldSpace: Workspace, space: Worksp
   }
   return replacements.size ? {...repaired, tabs: repaired.tabs.map(tab => replacements.get(tab.id) ?? tab)} : repaired;
 }
-export function createMapNode(state: WorkbenchState, workspaceId: string, parentId: string, id: string, tabId = 'workspace'): WorkbenchState {
+export function createMapNode(state: WorkbenchState, workspaceId: string, parentId: string, id: string, tabId: string | null = 'workspace'): WorkbenchState {
   const space = state.spaces.find(w => w.id === workspaceId);
-  if (!space || !space.dock.tabs.some(t => t.id === tabId && t.kind === 'map') || space.nodes.length >= 250 || !space.nodes.some(n => n.id === parentId) || space.nodes.some(n => n.id === id)) return state;
+  if (!space || (tabId !== null && !space.dock.tabs.some(t => t.id === tabId && t.kind === 'map')) || space.nodes.length >= 250 || !space.nodes.some(n => n.id === parentId) || space.nodes.some(n => n.id === id)) return state;
   return updateWorkspace(state, workspaceId, w => {
-    return updateMapGraph({...w, nodes: [...w.nodes, {id, parentId, side: 1, kind: 'idea', title: '新节点', body: '', progress: 0, due: ''}]}, graphAfterAddingChild(w, tabId, parentId, id), tabId);
+    const node: MindNode = {id, parentId, side: 1, kind: 'idea', title: '新节点', body: '', progress: 0, due: ''};
+    const next = {...w, nodes: [...w.nodes, node]};
+    return tabId === null ? next : updateMapGraph(next, graphAfterAddingChild(w, tabId, parentId, id), tabId);
   });
 }
 export function addSurface(space: Workspace, surface: Surface): Workspace {
@@ -249,13 +253,14 @@ export function activateSurface(state: WorkbenchState, workspaceId: string, surf
   if (!pane) return state;
   return {...updateWorkspace(state, workspaceId, s => ({...s, layout: {...s.layout, activePaneId: pane.id, panes: s.layout.panes.map(p => p.id === pane.id ? {...p, activeId: surfaceId} : p)}})), activeId: workspaceId};
 }
-export function createSession(state: WorkbenchState, workspaceId: string, nodeId: string | null, id: string, at: number, agentId: AgentSession['agentId'] = 'codex', name?: string): WorkbenchState {
+export function createSession(state: WorkbenchState, workspaceId: string, nodeId: string | null, id: string, at: number, agentId: AgentSession['agentId'] = 'codex', name?: string, options?: {open?: boolean}): WorkbenchState {
   const space = state.spaces.find(s => s.id === workspaceId)!;
   const node = space.nodes.find(n => n.id === nodeId);
   const base = name?.trim() || (node ? `${node.title} · 讨论` : '新的会话');
   const count = state.sessions.filter(s => s.workspaceId === workspaceId && s.nodeId === nodeId).length;
   const session: AgentSession = {id, workspaceId, nodeId: node?.id || null, integrationId: 'demo-agent', agentId, title: count && !name?.trim() ? `${base} ${count + 1}` : base, messages: [], draft: '', unread: false, createdAt: at};
-  return openSession({...state, sessions: [...state.sessions, session]}, id);
+  const next = {...state, sessions: [...state.sessions, session]};
+  return options?.open === false ? next : openSession(next, id);
 }
 export function startDemoRun(state: WorkbenchState, sessionId: string, text: string, outcome: DemoOutcome, runId: string, at: number, mapAction: MapAction = 'reply', targetNodeId?: string): WorkbenchState {
   const session = state.sessions.find(s => s.id === sessionId);
@@ -373,6 +378,7 @@ export function parseWorkbench(value: unknown): WorkbenchState {
   }
   for (const session of state.sessions) {
     const space = state.spaces.find(s => s.id === session.workspaceId);
+    if (session.issueUrl !== undefined && !normalizeIssueUrl(session.issueUrl)) return fail();
     if ((session.draftFiles !== undefined && !isChatFiles(session.draftFiles)) ||
         (session.queuedMessages !== undefined && !isChatQueue(session.queuedMessages)) ||
         (session.queuePaused !== undefined && typeof session.queuePaused !== 'boolean')) return fail();

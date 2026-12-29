@@ -1,4 +1,4 @@
-import {useEffect, useLayoutEffect, useMemo, useRef, useState} from 'react';
+import {useEffect, useLayoutEffect, useMemo, useRef, useState, type ChangeEvent, type KeyboardEvent, type MouseEvent} from 'react';
 import {ArrowLeft, Check, ChevronDown, ChevronRight, CircleCheck, Expand, Focus, Info, MessageSquare, Minus, Plus, Redo2, ScanLine, Trash2, Undo2, X} from 'lucide-react';
 import {isTask, placeNodes, taskChildren, type MindNode, type NodeKind} from './model';
 import NodeDot from '../NodeDot';
@@ -7,6 +7,7 @@ import {mapBackground, type MapBackground} from './graph-state';
 import {MapBackgroundPicker} from './MapBackgroundPicker';
 import type {NodeDrop,NodeClipboard,NodeSelection} from './node-operations';
 import {collapsedActivity, type NodeActivity} from './node-activity';
+import {layoutWorkspaceGraph, type WorkspaceNodeSize} from './workspace-graph-layout';
 import './node-activity.css';
 import './node-completion.css';
 
@@ -24,15 +25,16 @@ export function NodeGlyph({kind}: {kind: NodeKind; size?: number}) {
   return <NodeDot kind={kind}/>;
 }
 export const placeWorkspaceNodes = (space: Workspace) => placeNodes(space.nodes.map(n => ({...n, side: 1 as const})), space.graph.collapsed, space.graph.focusId);
-export function GraphView({space, onChange, onAdd, onRename, onInspect, autoEditId, sessionCounts, editing, onBackgroundChange, statusByNode, onOpenSession}: {
+export function GraphView({space, onChange, onAdd, onRename, onInspect, autoEditId, sessionCounts, editing, onBackgroundChange, statusByNode, onOpenSession, branchLayout = false}: {
   space: Workspace; onChange: (graph: GraphState) => void; onAdd: (parentId: string) => void;
   onRename: (id: string, title: string) => void; onInspect: (id: string) => void; autoEditId?: string | null;
   sessionCounts: Record<string, number>; editing: MapCommands; onBackgroundChange?: (value: MapBackground) => void;
-  statusByNode?: Record<string, NodeActivity>; onOpenSession?: (id: string) => void;
+  statusByNode?: Record<string, NodeActivity>; onOpenSession?: (id: string) => void; branchLayout?: boolean;
 }) {
   const frame = useRef<HTMLDivElement>(null);
   const content = useRef<HTMLDivElement>(null);
   const lastOrigin = useRef<{x: number; y: number} | null>(null);
+  const checkInitialCamera = useRef(branchLayout);
   type Camera = NonNullable<GraphState['camera']>;
   const inspectorView = useRef<{before: Camera; adjusted: Camera} | null>(null);
   const drag = useRef<{x: number; y: number; originX: number; originY: number} | null>(null);
@@ -56,8 +58,39 @@ export function GraphView({space, onChange, onAdd, onRename, onInspect, autoEdit
   const menuNode = menu && space.nodes.find(n => n.id === menu.id);
   const background = mapBackground(graph.background);
   const latest = useRef({graph, onChange}); latest.current = {graph, onChange};
-  const positions = useMemo(() => placeWorkspaceNodes(space), [space.nodes, graph.collapsed, graph.focusId]);
+  const [nodeSizes, setNodeSizes] = useState(() => new Map<string, WorkspaceNodeSize>());
+  const positions = useMemo(() => branchLayout
+    ? layoutWorkspaceGraph(space.nodes, graph.collapsed, graph.focusId, (node, depth) =>
+      nodeSizes.get(node.id) ?? {width: depth === 0 ? 138 : depth === 1 ? 112 : 96, height: 44})
+    : placeWorkspaceNodes(space).map(item => ({...item, depth: 0, branchId: null})),
+    [branchLayout, space.nodes, graph.collapsed, graph.focusId, nodeSizes]);
   const positionsById = useMemo(() => new Map(positions.map(item => [item.node.id, item])), [positions]);
+  const branchColors = useMemo(() => {
+    const ids = new Set<string>();
+    for (const {branchId} of positions) if (branchId) ids.add(branchId);
+    return new Map([...ids].sort().map((id, index) => [id, index % 7]));
+  }, [positions]);
+  const sized = !branchLayout || positions.every(item => nodeSizes.has(item.node.id));
+  useLayoutEffect(() => {
+    if (!branchLayout || !content.current) return;
+    const cards = [...content.current.querySelectorAll<HTMLElement>(':scope > [data-node-id]')];
+    const measure = () => {
+      const sizes = new Map<string, WorkspaceNodeSize>();
+      for (const card of cards) {
+        const width = card.offsetWidth, height = card.offsetHeight;
+        if (width && height) sizes.set(card.dataset.nodeId!, {width, height});
+      }
+      if (!sizes.size) return;
+      setNodeSizes(previous => previous.size === sizes.size && [...sizes].every(([id, size]) => {
+        const before = previous.get(id);
+        return before?.width === size.width && before.height === size.height;
+      }) ? previous : sizes);
+    };
+    measure();
+    const observer = new ResizeObserver(measure);
+    cards.forEach(card => observer.observe(card));
+    return () => observer.disconnect();
+  }, [branchLayout, space.nodes, graph.collapsed, graph.focusId]);
   const editTarget = autoEditId ? positionsById.get(autoEditId) : undefined;
   const activities = useMemo(() => collapsedActivity(space.nodes, graph.collapsed, statusByNode), [space.nodes, graph.collapsed, statusByNode]);
   const activeBranch = new Set<string>();
@@ -83,7 +116,9 @@ export function GraphView({space, onChange, onAdd, onRename, onInspect, autoEdit
     const right = Math.max(...positions.map(p => p.x + p.width / 2));
     const top = Math.min(...positions.map(p => p.y - p.height / 2));
     const bottom = Math.max(...positions.map(p => p.y + p.height / 2));
-    const zoom = Math.max(.2, Math.min(1, (frame.current.clientWidth - 90) / (right - left), (frame.current.clientHeight - 100) / (bottom - top)));
+    const {clientWidth, clientHeight} = frame.current;
+    const horizontalPadding = branchLayout ? Math.min(90, Math.max(32, clientWidth * .1)) : 90;
+    const zoom = Math.max(.2, Math.min(1, (clientWidth - horizontalPadding) / (right - left), (clientHeight - 100) / (bottom - top)));
     lastOrigin.current = {x: content.current.offsetLeft, y: content.current.offsetTop};
     const camera={x: -(left + right) / 2 * zoom, y: -(top + bottom) / 2 * zoom, zoom};
     // When the minimum zoom clips a very large map, keep a linked result in view.
@@ -97,6 +132,7 @@ export function GraphView({space, onChange, onAdd, onRename, onInspect, autoEdit
     onChange({...graph, camera});
   }
   function revealTarget() {
+    if (!sized) return;
     if (autoEditId && !editTarget) {
       // A selected parent can still be in the inspector after an ancestor was folded.
       const parents = new Map(space.nodes.map(node => [node.id, node.parentId]));
@@ -105,10 +141,10 @@ export function GraphView({space, onChange, onAdd, onRename, onInspect, autoEdit
       const collapsed = graph.collapsed.filter(id => !path.has(id));
       if (collapsed.length !== graph.collapsed.length) {onChange({...graph, collapsed});return;}
     }
-    if (!graph.camera) {inspectorView.current = null; fit();return;}
     const element = frame.current;
     const stage = content.current;
     if (!element?.clientWidth || !element.clientHeight || !stage) return;
+    if (!graph.camera) {checkInitialCamera.current = false; inspectorView.current = null; fit();return;}
     const previous = lastOrigin.current;
     const origin = {x: stage.offsetLeft, y: stage.offsetTop};
     lastOrigin.current = origin;
@@ -123,6 +159,17 @@ export function GraphView({space, onChange, onAdd, onRename, onInspect, autoEdit
       y += previous.y - origin.y;
     }
     const target = editTarget ?? (graph.selectedId ? positionsById.get(graph.selectedId) : undefined);
+    if (checkInitialCamera.current) {
+      checkInitialCamera.current = false;
+      // A camera saved with the old, wider layout can point past the new tree.
+      const visible = positions.some(item => {
+        const left = origin.x + x + (item.x - item.width / 2) * zoom;
+        const top = origin.y + y + (item.y - item.height / 2) * zoom;
+        return left < element.clientWidth && left + item.width * zoom > 0
+          && top < element.clientHeight && top + item.height * zoom > 0;
+      });
+      if (!target && !visible) {fit();return;}
+    }
     if (target) {
       const width = element.clientWidth, height = element.clientHeight;
       const margin = 20;
@@ -139,7 +186,7 @@ export function GraphView({space, onChange, onAdd, onRename, onInspect, autoEdit
       onChange({...graph, camera: {x, y, zoom}});
     }
   }
-  useLayoutEffect(revealTarget, [detailsVisible, needsFit, graph.focusId, graph.selectedId, space.id, autoEditId, !!editTarget]);
+  useLayoutEffect(revealTarget, [detailsVisible, needsFit, graph.focusId, graph.selectedId, space.id, autoEditId, !!editTarget, sized]);
   const revealRef = useRef(revealTarget); revealRef.current = revealTarget;
   useEffect(() => {
     const element = frame.current!;
@@ -184,7 +231,7 @@ export function GraphView({space, onChange, onAdd, onRename, onInspect, autoEdit
       </span>
       {onBackgroundChange && <MapBackgroundPicker value={background} onChange={onBackgroundChange}/>}
     </div>
-  <div className={`graph-view workspace-graph ${panning ? 'panning' : ''}`} ref={frame} aria-label="工作区地图"
+  <div className={`graph-view workspace-graph${branchLayout ? ' branch-graph' : ''}${panning ? ' panning' : ''}`} ref={frame} aria-label="工作区地图"
     data-map-background={background} data-map-workspace-id={space.id} tabIndex={0}
     onClickCapture={event=>{if(skipClick.current){event.preventDefault();event.stopPropagation();skipClick.current=false;return;}if(typing(event.target))return;const target=event.target as Element;const id=target.closest<HTMLElement>('[data-node-id]')?.dataset.nodeId;if(id){if(event.ctrlKey||event.metaKey){event.preventDefault();event.stopPropagation();setSelection(old=>{const next=new Set(old);next.has(id)?next.delete(id):next.add(id);return next;});focusNode(id);}else setSelection(new Set([id]));}else if(!target.closest('button,.graph-node-menu'))setSelection(new Set());}}
     onKeyDown={event=>{
@@ -244,21 +291,35 @@ export function GraphView({space, onChange, onAdd, onRename, onInspect, autoEdit
         const x1 = parent.x + parent.width / 2 * side;
         const x2 = item.x - item.width / 2 * side;
         const middle = (x1 + x2) / 2;
-        return <path key={item.node.id} className={activeBranch.has(item.node.id) ? 'graph-edge-active' : undefined}
+        const active = activeBranch.has(item.node.id) ? 'graph-edge-active' : undefined;
+        if (branchLayout) {
+          const start = item.depth === 1 ? 4 : item.depth === 2 ? 2.8 : 1.9;
+          const end = item.depth === 1 ? 2 : 1.15;
+          return <path key={item.node.id} className={`graph-edge-ribbon${active ? ` ${active}` : ''}`}
+            data-map-color={item.branchId ? branchColors.get(item.branchId) : undefined}
+            d={`M${x1},${parent.y - start} C${middle},${parent.y - start} ${middle},${item.y - end} ${x2},${item.y - end} V${item.y + end} C${middle},${item.y + end} ${middle},${parent.y + start} ${x1},${parent.y + start} Z`}/>;
+        }
+        return <path key={item.node.id} className={active}
           d={`M${x1},${parent.y} C${middle},${parent.y} ${middle},${item.y} ${x2},${item.y}`}/>;
       })}</svg>
-      {positions.map(({node, x, y, width, height}, index) => {
+      {positions.map(({node, x, y, width, height, depth, branchId}, index) => {
         const count = sessionCounts[node.id] || 0;
         const children = space.nodes.some(n => n.parentId === node.id);
+        const role = depth === 0 ? 'center' : depth === 1 ? 'main'
+          : branchId === node.id ? 'section' : children ? 'subbranch' : 'leaf';
         const collapsed = graph.collapsed.includes(node.id);
         const branchLabel = `${collapsed ? '展开' : '收起'}${node.title}分支`;
         const completed = node.status === 'completed';
         const completionLabel = completed ? '取消完成' : '标记为完成';
-        return <div key={node.id} data-node-id={node.id} data-node-status={node.status} draggable={false} className={`graph-node kind-${node.kind} ${index === 0 ? 'root-node' : ''} ${graph.selectedId === node.id ? 'selected' : ''} ${selection.has(node.id)?'multi-selected':''} ${drop?.id===node.id?'node-drop-'+drop.position:''} ${dragPreview?.id===node.id?'node-being-dragged':''}`} style={{left: x - width / 2, top: y - height / 2, width, minHeight: height}}
+        return <div key={node.id} data-node-id={node.id} data-node-status={node.status}
+          data-map-depth={branchLayout ? Math.min(depth, 2) : undefined} data-map-role={branchLayout ? role : undefined}
+          data-map-color={branchId ? branchColors.get(branchId) : undefined}
+          draggable={false} className={`graph-node kind-${node.kind} ${index === 0 ? 'root-node' : ''} ${graph.selectedId === node.id ? 'selected' : ''} ${selection.has(node.id)?'multi-selected':''} ${drop?.id===node.id?'node-drop-'+drop.position:''} ${dragPreview?.id===node.id?'node-being-dragged':''}`}
+          style={{left: x - width / 2, top: y - height / 2, width: branchLayout ? undefined : width, minHeight: branchLayout ? undefined : height}}
           onDragStart={event=>{if(!typing(event.target))event.preventDefault();}}
           onPointerDown={event=>{if(event.button===0&&node.parentId&&!typing(event.target)&&!(event.target as Element).closest('.graph-node-actions, .node-session-count')){nodeDrag.current={id:node.id,ids:selection.has(node.id)?[...selection]:[node.id],x:event.clientX,y:event.clientY,active:false};}}}>
           <MapNodeContent node={node} count={count} activity={activities?.[node.id]} onOpenSession={onOpenSession}
-            collapsed={collapsed} compact={camera.zoom < .55}
+            collapsed={collapsed} compact={camera.zoom < .55} wrapTitle={branchLayout}
             autoEdit={autoEditId === node.id} onRename={title => onRename(node.id, title)} onInspect={() => onInspect(node.id)} onChild={()=>onAdd(node.id)}/>
           <div className={`graph-node-actions${collapsed ? ' collapsed' : ''}`}>
             {setCompletion && <button type="button" className="graph-node-completion" aria-label={completionLabel} title={completionLabel}
@@ -295,19 +356,27 @@ export function GraphView({space, onChange, onAdd, onRename, onInspect, autoEdit
   </div>;
 }
 
-function MapNodeContent({node, count, autoEdit, onRename, onInspect, onChild, activity, onOpenSession, collapsed, compact}: {
+function MapNodeContent({node, count, autoEdit, onRename, onInspect, onChild, activity, onOpenSession, collapsed, compact, wrapTitle}: {
   node: MindNode; count: number; autoEdit: boolean; onRename: (title: string) => void; onInspect: () => void; onChild:()=>void;
-  activity?: NodeActivity; onOpenSession?: (id: string) => void; collapsed: boolean; compact: boolean;
+  activity?: NodeActivity; onOpenSession?: (id: string) => void; collapsed: boolean; compact: boolean; wrapTitle: boolean;
 }) {
   const [editing, setEditing] = useState(false);
   const [title, setTitle] = useState(node.title);
-  const input = useRef<HTMLInputElement>(null);
+  const input = useRef<HTMLInputElement | HTMLTextAreaElement>(null);
   const button = useRef<HTMLButtonElement>(null);
   const active = useRef(false);
   const returnFocus = useRef(false);
+  const caretOffset = useRef<number | null>(null);
+  const openedByPointer = useRef(false);
   const draft = useRef({title, onRename}); draft.current = {title, onRename};
   useEffect(() => () => {if (active.current) draft.current.onRename(draft.current.title);}, []);
-  function begin() {active.current = true; setTitle(node.title); setEditing(true);}
+  function begin(offset: number | null = null) {
+    active.current = true;
+    caretOffset.current = offset;
+    openedByPointer.current = offset !== null;
+    setTitle(node.title);
+    setEditing(true);
+  }
   function finish(save: boolean, focus = false) {
     if (!active.current) return;
     active.current = false; returnFocus.current = focus;
@@ -316,16 +385,55 @@ function MapNodeContent({node, count, autoEdit, onRename, onInspect, onChild, ac
   }
   useEffect(() => {if (autoEdit) begin();}, [autoEdit]);
   useLayoutEffect(() => {
-    if (editing) {input.current?.focus({preventScroll: true}); input.current?.select();}
-    else if (returnFocus.current) {returnFocus.current = false; button.current?.focus({preventScroll: true});}
+    const field = input.current;
+    if (editing && field) {
+      field.focus({preventScroll: true});
+      const offset = caretOffset.current;
+      if (offset === null) field.select();
+      else field.setSelectionRange(offset, offset);
+    } else if (returnFocus.current) {
+      returnFocus.current = false;
+      button.current?.focus({preventScroll: true});
+    }
   }, [editing]);
-  const content = <>
-    <span className="map-node-heading"><NodeGlyph kind={isTask(node) ? 'event' : node.kind}/>{editing ? <input ref={input} className="map-node-input" aria-label="节点标题" maxLength={120} value={title} onClick={event=>event.stopPropagation()} onChange={event => setTitle(event.target.value)} onBlur={() => finish(true)} onKeyDown={event => {
+  function editAtClick(event: MouseEvent<HTMLButtonElement>) {
+    event.stopPropagation();
+    if (!wrapTitle || !event.detail) {begin();return;}
+    const hit = document.caretRangeFromPoint(event.clientX, event.clientY);
+    begin(hit?.startContainer.nodeType === Node.TEXT_NODE && event.currentTarget.contains(hit.startContainer)
+      ? hit.startOffset : node.title.length);
+  }
+  const connectInput = (field: HTMLInputElement | HTMLTextAreaElement | null) => {input.current = field;};
+  const editorProps = {
+    className: 'map-node-input',
+    'aria-label': '节点标题',
+    maxLength: 120,
+    value: title,
+    onClick: (event: MouseEvent) => event.stopPropagation(),
+    onMouseDown: (event: MouseEvent) => {
+      // The second press of an opening double-click can land on the new textarea.
+      if (openedByPointer.current && event.detail === 2) event.preventDefault();
+      openedByPointer.current = false;
+    },
+    onChange: (event: ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) => setTitle(event.currentTarget.value),
+    onBlur: () => finish(true),
+    onKeyDown: (event: KeyboardEvent<HTMLInputElement | HTMLTextAreaElement>) => {
       if (event.key === 'Enter' || event.key === 'Escape') event.stopPropagation();
       if (event.nativeEvent.isComposing || event.keyCode === 229) return;
-      if(event.key==='Tab'&&!event.shiftKey){event.preventDefault();event.stopPropagation();finish(true);onChild();return;}
-      if (event.key === 'Enter' || event.key === 'Escape') {event.preventDefault(); finish(event.key === 'Enter', true);}
-    }}/> : <button ref={button} className="map-node-title" aria-label={`编辑${node.title}标题`} title="点击修改标题" onClick={event=>{event.stopPropagation();begin();}} onKeyDown={event=>{if(event.key==='F2'){event.preventDefault();begin();}}}><strong>{node.title}</strong></button>}</span>
+      if (event.key === 'Tab' && !event.shiftKey) {event.preventDefault();event.stopPropagation();finish(true);onChild();return;}
+      if (event.key === 'Enter' || event.key === 'Escape') {event.preventDefault();finish(event.key === 'Enter', true);}
+    },
+  };
+  const content = <>
+    <span className="map-node-heading"><NodeGlyph kind={isTask(node) ? 'event' : node.kind}/>
+      {editing
+        ? wrapTitle
+          ? <><strong className="map-node-title-sizer" aria-hidden="true">{title}</strong>
+            <textarea ref={connectInput} rows={1} {...editorProps}/></>
+          : <input ref={connectInput} {...editorProps}/>
+        : <button ref={button} className="map-node-title" aria-label={`编辑${node.title}标题`} title="点击修改标题"
+            onClick={editAtClick} onKeyDown={event=>{if(event.key==='F2'){event.preventDefault();begin();}}}><strong>{node.title}</strong></button>}
+    </span>
     {activity && onOpenSession
       ? <button type="button" className="node-session-count node-activity" data-activity={activity.kind} data-compact={compact || undefined}
           aria-label={`打开${node.title}的${activity.label}会话 ${activity.count}`} aria-keyshortcuts="Alt+Enter"
